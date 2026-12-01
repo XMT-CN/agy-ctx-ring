@@ -123,10 +123,171 @@ test('normalizeModelKey groups effort tiers and handles m21 fallback', () => {
     'gemini-4-hydrogen'
   );
   assert.equal(
-    normalizeModelKey('', 'Claude Opus 5.5 (Thinking)'),
-    'claude-opus-5.5'
+    normalizeModelKey('unknown', 'Claude Opus 5.5 (High)'),
+    'claude-opus-5-5'
   );
   assert.equal(normalizeModelKey('', ''), '');
+
+  // Real DB m19/m21 split alignments
+  assert.equal(
+    normalizeModelKey('claude-opus-5-5-high', 'Claude Opus 5.5 (High)'),
+    'claude-opus-5-5'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Claude Opus 5.5 (High)'),
+    'claude-opus-5-5'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Claude Opus 5.5 (Thinking)'),
+    'claude-opus-5-5'
+  );
+  assert.equal(
+    normalizeModelKey('claude-opus-4-6-thinking', ''),
+    'claude-opus-4-6'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Claude Opus 4.6 (Thinking)'),
+    'claude-opus-4-6'
+  );
+  assert.equal(
+    normalizeModelKey('claude-sonnet-4-6', 'Claude Sonnet 4.6 (Thinking)'),
+    'claude-sonnet-4-6'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Claude Sonnet 4.6 (Thinking)'),
+    'claude-sonnet-4-6'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-3.8-flash-n', 'Gemini 3.8 Flash (High)'),
+    'gemini-3-8-flash'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-3.8-flash-n', ''),
+    'gemini-3-8-flash'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Gemini 3.8 Flash (High)'),
+    'gemini-3-8-flash'
+  );
+
+  // Orchestrator / worker special alignments
+  assert.equal(
+    normalizeModelKey('gemini-flash-worker-agy', 'Gemini 4 Hydrogen (Orchestrator)'),
+    'gemini-flash-worker-agy'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Gemini 4 Hydrogen (Orchestrator)'),
+    'gemini-flash-worker-agy'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'),
+    'gemini-pro-orchestrator-neon'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Orchestrator (Neon)'),
+    'gemini-pro-orchestrator-neon'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-pro-orchestrator', 'Orchestrator (Carbon)'),
+    'gemini-pro-orchestrator'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Orchestrator (Carbon)'),
+    'gemini-pro-orchestrator'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'),
+    'gemini-pro-orchestrator-argon'
+  );
+  assert.equal(
+    normalizeModelKey('', 'Orchestrator (Argon)'),
+    'gemini-pro-orchestrator-argon'
+  );
+
+  // Preserve -tiered- billing keys while stripping non-billing tier suffixes
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-tiered-high', 'Gemini 4 Hydrogen (High)'),
+    'gemini-4-hydrogen-tiered-high'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-tiered-medium', 'Gemini 4 Hydrogen (Medium)'),
+    'gemini-4-hydrogen-tiered-medium'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-tiered-xhigh', 'Gemini 4 Hydrogen (XHigh)'),
+    'gemini-4-hydrogen-tiered-xhigh'
+  );
+  assert.equal(
+    normalizeModelKey('claude-opus-5-5-high-thinking', ''),
+    'claude-opus-5-5'
+  );
+  assert.equal(
+    normalizeModelKey('claude-opus-5-5-medium-thinking', ''),
+    'claude-opus-5-5'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-default', ''),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-standard', ''),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-base', ''),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-minimal', ''),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-lite', ''),
+    'gemini-4-hydrogen'
+  );
+  assert.equal(
+    normalizeModelKey('gemini-4-hydrogen-low', ''),
+    'gemini-4-hydrogen'
+  );
+});
+
+test('mixed m19 and missing-m19 rows of same model do not split distinctModelCount', () => {
+  withTempConvDb(
+    [
+      { output: 1200, ttftSec: 1.5, streamingSec: 10.0, m19: 'claude-opus-5-5-high', m21: 'Claude Opus 5.5 (High)' },
+      { output: 600, ttftSec: 1.2, streamingSec: 5.0, m19: '', m21: 'Claude Opus 5.5 (High)' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.distinctModelCount, 1);
+      assert.ok(Math.abs(m.decodeTps - 120) < 1e-6);
+      assert.ok(Math.abs(m.sessionDecodeTps - 120) < 1e-6);
+    }
+  );
+
+  withTempConvDb(
+    [
+      { output: 1500, ttftSec: 0.8, streamingSec: 5.0, m19: 'gemini-3.8-flash-n', m21: 'Gemini 3.8 Flash (High)' },
+      { output: 900, ttftSec: 0.7, streamingSec: 3.0, m19: '', m21: 'Gemini 3.8 Flash (High)' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.distinctModelCount, 1);
+      assert.ok(Math.abs(m.decodeTps - 300) < 1e-6);
+    }
+  );
+
+  withTempConvDb(
+    [
+      { output: 1000, ttftSec: 1.0, streamingSec: 4.0, m19: 'gemini-flash-worker-agy', m21: 'Gemini 4 Hydrogen (Orchestrator)' },
+      { output: 500, ttftSec: 1.0, streamingSec: 2.0, m19: '', m21: 'Gemini 4 Hydrogen (Orchestrator)' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.distinctModelCount, 1);
+      assert.ok(Math.abs(m.decodeTps - 250) < 1e-6);
+    }
+  );
 });
 
 test('primary clean gate removes <0.8s flush spikes and 50s stalls without altering modelTimeSec or totalOutput', () => {

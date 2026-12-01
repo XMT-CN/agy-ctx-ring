@@ -46,8 +46,14 @@ export const DECODE_TPS_GATES = Object.freeze({
   fallbackMinOutputTokens: 10,
 });
 
-const MODEL_EFFORT_SUFFIX_RE =
-  /\s*\((?:xhigh|high|medium|low|minimal|lite|thinking)[^)]*\)\s*$/i;
+const MODEL_PARENS_SUFFIX_RE = /\s*\([^)]*\)\s*$/;
+const MODEL_TIER_SUFFIX_RE =
+  /-(?:high-thinking|medium-thinking|xhigh|high|medium|low|minimal|lite|thinking|n|default|standard|base)$/;
+const ORCHESTRATOR_M21_VARIANTS = Object.freeze({
+  neon: 'gemini-pro-orchestrator-neon',
+  carbon: 'gemini-pro-orchestrator',
+  argon: 'gemini-pro-orchestrator-argon',
+});
 
 const dbCache = new Map();
 const transcriptCache = new Map();
@@ -180,18 +186,38 @@ function decodeUtf8(buf) {
 
 /**
  * Normalize a model family grouping key from protobuf m[19] (model ID) and m[21] (display name).
- * Keeps effort tiers of the same model family together while separating distinct model families.
+ * Aligns m19/m21 across missing-m19 rows while preserving distinct -tiered- billing keys.
  */
 export function normalizeModelKey(m19, m21) {
-  const raw19 = (typeof m19 === 'string' ? m19.trim() : decodeUtf8(m19)).toLowerCase();
-  if (raw19 && raw19 !== 'unknown') return raw19;
+  const raw19Raw = (typeof m19 === 'string' ? m19.trim() : decodeUtf8(m19)).toLowerCase();
+  const raw19 = raw19Raw && raw19Raw !== 'unknown' ? raw19Raw : '';
   const raw21 = typeof m21 === 'string' ? m21.trim() : decodeUtf8(m21);
-  if (!raw21) return '';
-  return raw21
-    .replace(MODEL_EFFORT_SUFFIX_RE, '')
-    .trim()
+
+  if (
+    raw19 === 'gemini-flash-worker-agy' ||
+    (!raw19 && /gemini\s+4\s+hydrogen\s*\(orchestrator\)/i.test(raw21))
+  ) {
+    return 'gemini-flash-worker-agy';
+  }
+  if (!raw19 && raw21) {
+    const orchMatch = raw21.match(/^orchestrator\s*\(\s*(neon|carbon|argon)\s*\)/i);
+    if (orchMatch) {
+      return ORCHESTRATOR_M21_VARIANTS[orchMatch[1].toLowerCase()];
+    }
+  }
+
+  const candidate = raw19 || raw21.replace(MODEL_PARENS_SUFFIX_RE, '').trim();
+  if (!candidate) return '';
+
+  let key = candidate
     .toLowerCase()
-    .replace(/\s+/g, '-');
+    .replace(/\s+/g, '-')
+    .replace(/(?<=\d)\.(?=\d)/g, '-');
+
+  if (!key.includes('-tiered-')) {
+    key = key.replace(MODEL_TIER_SUFFIX_RE, '');
+  }
+  return key;
 }
 
 function createTpsBucket() {
