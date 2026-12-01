@@ -338,7 +338,7 @@ const BAR_AND_POP_CSS = `
 
 export function buildInjectedScript() {
   return `(function () {
-  var VERSION = '1.2.11';
+  var VERSION = '1.2.11-clean-tps';
   if (window.__agyCtxRing && window.__agyCtxRing.version === VERSION) {
     return { status: 'already_mounted', version: VERSION };
   }
@@ -434,6 +434,14 @@ export function buildInjectedScript() {
     var tps = Number.isFinite(data.decodeTps) && data.decodeTps > 0
       ? Math.round(data.decodeTps) + ' tok/s'
       : '—';
+    var hasMultiModel =
+      Number(data.distinctModelCount) > 1 &&
+      Number.isFinite(data.sessionDecodeTps) &&
+      data.sessionDecodeTps > 0;
+    var speedRows = hasMultiModel
+      ? '<div class="acr-kv"><span class="acr-k">当前模型速度 (TPS)</span><span class="acr-v">' + tps + '</span></div>' +
+        '<div class="acr-kv"><span class="acr-k">全程综合速度</span><span class="acr-v">' + Math.round(data.sessionDecodeTps) + ' tok/s</span></div>'
+      : '<div class="acr-kv"><span class="acr-k">输出速度 (TPS)</span><span class="acr-v">' + tps + '</span></div>';
     return '' +
       '<div class="acr-head">' +
         '<div class="acr-head-left">' +
@@ -447,7 +455,7 @@ export function buildInjectedScript() {
         '<div class="acr-kv"><span class="acr-k">模型用时</span><span class="acr-v">' + fmtDurationZh(data.modelTimeSec) + '</span></div>' +
         '<div class="acr-kv"><span class="acr-k">工具调用用时</span><span class="acr-v">' + fmtDurationZh(data.toolTimeSec) + '</span></div>' +
         '<div class="acr-kv"><span class="acr-k">首 token 平均 (TTFT)</span><span class="acr-v">' + fmtTtftZh(data.avgTtftSec) + '</span></div>' +
-        '<div class="acr-kv"><span class="acr-k">输出速度 (TPS)</span><span class="acr-v">' + tps + '</span></div>' +
+        speedRows +
       '</div>';
   }
 
@@ -584,6 +592,8 @@ export function buildInjectedScript() {
     lastTps: null,
     avgTps: null,
     decodeTps: null,
+    sessionDecodeTps: null,
+    distinctModelCount: 0,
     lastDecodeTps: null,
     avgTtftSec: null,
     modelTimeSec: 0,

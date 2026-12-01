@@ -169,6 +169,8 @@ export function computeMetricsSig(metrics) {
     mt: Math.round(metrics.modelTimeSec),
     tt: Math.round(metrics.toolTimeSec),
     dt: metrics.decodeTps ? Math.round(metrics.decodeTps) : 0,
+    sdt: metrics.sessionDecodeTps ? Math.round(metrics.sessionDecodeTps) : 0,
+    dmc: metrics.distinctModelCount || 0,
     tot: metrics.totalTokens,
     mtok: metrics.mainTotalTokens || 0,
     sc: metrics.subagentCount || 0,

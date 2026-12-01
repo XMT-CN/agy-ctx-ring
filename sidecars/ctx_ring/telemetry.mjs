@@ -37,6 +37,18 @@ const STEP_TIME_WANT = new Set([1, 8, 32]);
 const CP_TOP_WANT = new Set([30]);
 const CP_BODY_WANT = new Set([5]);
 
+export const DECODE_TPS_GATES = Object.freeze({
+  minTps: 5,
+  maxTps: 1000,
+  primaryMinStreamingSec: 0.8,
+  primaryMinOutputTokens: 50,
+  fallbackMinStreamingSec: 0.2,
+  fallbackMinOutputTokens: 10,
+});
+
+const MODEL_EFFORT_SUFFIX_RE =
+  /\s*\((?:xhigh|high|medium|low|minimal|lite|thinking)[^)]*\)\s*$/i;
+
 const dbCache = new Map();
 const transcriptCache = new Map();
 const summaryGraphCache = { sig: '', childrenByParent: new Map() };
@@ -164,6 +176,59 @@ function decodeUtf8(buf) {
   } catch {
     return '';
   }
+}
+
+/**
+ * Normalize a model family grouping key from protobuf m[19] (model ID) and m[21] (display name).
+ * Keeps effort tiers of the same model family together while separating distinct model families.
+ */
+export function normalizeModelKey(m19, m21) {
+  const raw19 = (typeof m19 === 'string' ? m19.trim() : decodeUtf8(m19)).toLowerCase();
+  if (raw19 && raw19 !== 'unknown') return raw19;
+  const raw21 = typeof m21 === 'string' ? m21.trim() : decodeUtf8(m21);
+  if (!raw21) return '';
+  return raw21
+    .replace(MODEL_EFFORT_SUFFIX_RE, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+}
+
+function createTpsBucket() {
+  return {
+    cleanOut: 0,
+    cleanStream: 0,
+    fbOut: 0,
+    fbStream: 0,
+  };
+}
+
+function isFallbackDecodeSample(output, streaming) {
+  if (!(output > 0 && streaming !== null && streaming > 0)) return false;
+  if (streaming < DECODE_TPS_GATES.fallbackMinStreamingSec) return false;
+  if (output < DECODE_TPS_GATES.fallbackMinOutputTokens) return false;
+  const tps = output / streaming;
+  return Number.isFinite(tps) && tps >= DECODE_TPS_GATES.minTps && tps <= DECODE_TPS_GATES.maxTps;
+}
+
+function addTpsSample(bucket, output, streaming, isPrimary) {
+  bucket.fbOut += output;
+  bucket.fbStream += streaming;
+  if (isPrimary) {
+    bucket.cleanOut += output;
+    bucket.cleanStream += streaming;
+  }
+}
+
+function resolveBucketTps(bucket) {
+  if (!bucket) return null;
+  if (bucket.cleanStream > 0 && bucket.cleanOut > 0) {
+    return bucket.cleanOut / bucket.cleanStream;
+  }
+  if (bucket.fbStream > 0 && bucket.fbOut > 0) {
+    return bucket.fbOut / bucket.fbStream;
+  }
+  return null;
 }
 
 function sumMergedIntervals(intervals) {
@@ -637,8 +702,9 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let modelTimeSec = 0;
   let sumTtft = 0;
   let ttftCount = 0;
-  let sumStreamOutput = 0;
-  let sumStreaming = 0;
+  const sessionTpsBucket = createTpsBucket();
+  const byModelMap = new Map();
+  let latestModelKey = '';
   let lastTps = null;
   let lastDecodeTps = null;
   let totalOutputForSpeed = 0;
@@ -665,8 +731,10 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
     const streaming = m[12] ? decodeDuration(m[12]) : null;
     const duration = ttft !== null && streaming !== null ? ttft + streaming : null;
     const modelName = decodeUtf8(m[21]) || decodeUtf8(m[19]);
+    const modelKey = normalizeModelKey(m[19], m[21]);
 
     if (modelName) latestModel = modelName;
+    if (modelKey) latestModelKey = modelKey;
     if (ctxCap > 0) latestLimitTokens = ctxCap;
 
     if (!firstHeaderTokens && (ctxUsed > 0 || input + cacheRead > 0)) {
@@ -731,9 +799,19 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
       modelTimeSec += duration;
     }
 
-    if (output > 0 && streaming !== null && streaming > 0) {
-      sumStreamOutput += output;
-      sumStreaming += streaming;
+    if (isFallbackDecodeSample(output, streaming)) {
+      const isPrimary =
+        streaming >= DECODE_TPS_GATES.primaryMinStreamingSec &&
+        output >= DECODE_TPS_GATES.primaryMinOutputTokens;
+      addTpsSample(sessionTpsBucket, output, streaming, isPrimary);
+      if (modelKey) {
+        let modelBucket = byModelMap.get(modelKey);
+        if (!modelBucket) {
+          modelBucket = createTpsBucket();
+          byModelMap.set(modelKey, modelBucket);
+        }
+        addTpsSample(modelBucket, output, streaming, isPrimary);
+      }
       lastDecodeTps = output / streaming;
     }
 
@@ -821,8 +899,12 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   const steps = plannerSteps + toolSteps;
   const toolTimeSec = sumMergedIntervals(toolIntervals);
   const avgTtftSec = ttftCount > 0 ? sumTtft / ttftCount : null;
-  const decodeTps =
-    sumStreaming > 0 && sumStreamOutput > 0 ? sumStreamOutput / sumStreaming : null;
+  const sessionDecodeTps = resolveBucketTps(sessionTpsBucket);
+  const currentModelDecodeTps = latestModelKey
+    ? resolveBucketTps(byModelMap.get(latestModelKey))
+    : null;
+  const decodeTps = currentModelDecodeTps ?? sessionDecodeTps ?? null;
+  const distinctModelCount = byModelMap.size;
   const avgTps =
     totalOutputForSpeed > 0 && totalDurationForSpeed > 0
       ? totalOutputForSpeed / totalDurationForSpeed
@@ -842,6 +924,8 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
     lastTps,
     avgTps,
     decodeTps,
+    sessionDecodeTps,
+    distinctModelCount,
     lastDecodeTps,
     avgTtftSec,
     modelTimeSec,
@@ -975,6 +1059,8 @@ export function readConversationMetrics(
     lastTps: raw?.lastTps ?? null,
     avgTps: raw?.avgTps ?? null,
     decodeTps: raw?.decodeTps ?? null,
+    sessionDecodeTps: raw?.sessionDecodeTps ?? null,
+    distinctModelCount: raw?.distinctModelCount || 0,
     lastDecodeTps: raw?.lastDecodeTps ?? null,
     avgTtftSec: raw?.avgTtftSec ?? null,
     modelTimeSec: raw?.modelTimeSec || 0,
