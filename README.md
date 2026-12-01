@@ -6,7 +6,7 @@
 
 **Zero-patch native composer HUD & click popovers for Antigravity — session stats, token usage, and native context breakdown.**
 
-[![Release](https://img.shields.io/badge/release-v1.2.11-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.2.12-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#architecture--privacy)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#quick-start)
@@ -31,7 +31,7 @@ Clicking any of the three segments opens a compact floating popover right above 
   <img src="./docs/images/preview-popovers.png" alt="Session Stats, Token Usage, and Context Window click popovers" width="900" />
 </p>
 
-- **Session Stats (`会话统计`)**: turns, steps, model wall time, deduplicated tool call wall time, average TTFT, and decode speed (`tok/s`).
+- **Session Stats (`会话统计`)**: turns, steps, model wall time, deduplicated tool call wall time, average TTFT, and pure-streaming Clean Decode TPS (`tok/s`, strictly excluding TTFT, denoised against `<0.8s` buffered flush spikes and network stalls, with automatic active-model vs session-overall split on model switches).
 - **Token Usage (`Token 用量`)**: cumulative total tokens (recursively aggregated across the main conversation and all spawned subagents / Swarm workers with Fork deduplication), global cache hit rate, uncached input, cache read, output tokens, plus main/subagent split rows when subagents exist.
 - **Context Window (`上下文窗口`)**: ring progress (`正常` / `占用偏高` / `接近上限`), compaction indicator (`已压缩`), used / remaining / window cap, per-request cache hit (with model-switch cold-start indicator), plus the **5-category breakdown** decoded from Antigravity's native `gen_metadata` (`系统提示与规则` · `子智能体与系统消息` · `工具调用与输出` · `模型思考与回复` · `用户输入`).
 

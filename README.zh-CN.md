@@ -6,7 +6,7 @@
 
 **零侵入的 Antigravity 输入框底栏 HUD 与点击浮窗插件——实时展示会话统计、Token 用量与原生上下文 5 项精确构成。**
 
-[![Release](https://img.shields.io/badge/release-v1.2.11-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.2.12-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#工作原理与隐私说明)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#一键安装)
@@ -31,7 +31,7 @@
   <img src="./docs/images/preview-popovers.png" alt="会话统计、Token 用量与上下文窗口浮窗展示" width="900" />
 </p>
 
-- **会话统计**：轮次、步数、模型耗时、工具调用壁钟耗时（区间合并去重）、平均首字延迟（TTFT）、输出速度（`tok/s`）。
+- **会话统计**：轮次、步数、模型耗时、工具调用壁钟耗时（区间合并去重）、平均首字延迟（TTFT）、纯流式输出速度（`tok/s`，严格不含 TTFT，自动剔除 `<0.8s` 缓冲冲高与网络卡死离群噪点，切模型后自动区分「当前模型速度」与「全会话均速」）。
 - **Token 用量**：主会话 + 全部派生子代理 / Swarm Worker 的递归汇总总用量（自动对 Fork 克隆行去重）、全局缓存命中率、未缓存输入、缓存读取与输出明细；存在子代理时额外显示「主会话 / 子代理」拆分行。
 - **上下文窗口**：进度圆环与占用分级（`正常` / `占用偏高` / `接近上限`）、压缩状态徽标（`已压缩`）、已用 / 剩余 / 窗口上限、本次缓存（含切模型冷启动提示），以及直接解析自 Antigravity 原生 `gen_metadata` 的 **5 项构成明细**（系统提示与规则 · 子智能体与系统消息 · 工具调用与输出 · 模型思考与回复 · 用户输入）。
 
