@@ -335,18 +335,40 @@ const BAR_AND_POP_CSS = `
 #agy-ctx-ring-pop .acr-c-model    { background: var(--color-violet-500, #bb84cc); }
 #agy-ctx-ring-pop .acr-c-user     { background: var(--color-green-500, #63984f); }
 
-.agy-ctx-ring-bar .acr-warn-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  flex: none;
-  margin-left: -1px;
+.agy-ctx-ring-bar .acr-warn-sep {
+  opacity: 0.65;
+  margin: 0 -2px;
 }
-.agy-ctx-ring-bar .acr-warn-dot[data-kind="miss"] {
-  background: var(--color-amber-500, #e59400);
+.agy-ctx-ring-bar .acr-warn-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 15px;
+  letter-spacing: normal;
+  white-space: nowrap;
+  border: 1px solid transparent;
 }
-.agy-ctx-ring-bar .acr-warn-dot[data-kind="idle"] {
-  background: var(--color-sky-500, #0ea5e9);
+.agy-ctx-ring-bar .acr-warn-pill[data-kind="miss"] {
+  color: var(--warning, #b45309);
+  background: color-mix(in srgb, var(--color-amber-500, #e59400) 13%, transparent);
+  border-color: color-mix(in srgb, var(--color-amber-500, #e59400) 28%, transparent);
+}
+.agy-ctx-ring-bar .acr-warn-pill[data-kind="idle"] {
+  color: var(--color-sky-600, #0284c7);
+  background: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 26%, transparent);
+}
+.agy-ctx-ring-bar .acr-ctx-warn-chip {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+.agy-ctx-ring-bar[data-compact="md"] .acr-ctx-warn-chip,
+.agy-ctx-ring-bar[data-compact="sm"] .acr-ctx-warn-chip {
+  display: inline-flex;
 }
 
 #agy-ctx-ring-pop .acr-notice {
@@ -490,7 +512,7 @@ const BAR_AND_POP_CSS = `
 
 export function buildInjectedScript() {
   return `(function () {
-  var VERSION = '1.3.0';
+  var VERSION = '1.3.1';
   if (window.__agyCtxRing && window.__agyCtxRing.version === VERSION) {
     return { status: 'already_mounted', version: VERSION };
   }
@@ -596,6 +618,14 @@ export function buildInjectedScript() {
     return rem > 0 ? (h + ' 小时 ' + rem + ' 分钟') : (h + ' 小时');
   }
 
+  function fmtIdleShort(mins) {
+    var m = Math.max(1, Math.floor(Number(mins) || 0));
+    if (m < 60) return m + 'm';
+    var h = Math.floor(m / 60);
+    if (h < 24) return h + 'h';
+    return Math.floor(h / 24) + 'd';
+  }
+
   function isPaneDomRunning(pane) {
     if (!pane) return false;
     var viewEl = (pane.footerEl && pane.footerEl.closest('[data-testid="conversation-view"]')) || null;
@@ -604,14 +634,16 @@ export function buildInjectedScript() {
   }
 
   function getCacheDiagnostics(data, pane) {
-    if (!data) return { kind: '', text: '', tip: '' };
+    if (!data) return { kind: '', text: '', tip: '', pillText: '', compactText: '' };
     var streak = Number(data.cacheMissStreak) || 0;
     if (streak >= 2) {
       var missTok = fmtTokens(Number(data.cacheMissTokens) || Number(data.usedTokens) || 0);
       return {
         kind: 'miss',
         text: '⚠ 连续 ' + streak + ' 步未命中缓存（累计未缓存 ' + missTok + '），可能加速消耗额度，建议压缩或新开会话。',
-        tip: '连续 ' + streak + ' 步缓存未命中',
+        tip: '连续 ' + streak + ' 步缓存未命中，点击查看详情或压缩',
+        pillText: '连续' + streak + '步未命中',
+        compactText: '连失×' + streak,
       };
     }
     var running = Boolean(data.isRunning) || isPaneDomRunning(pane);
@@ -620,10 +652,13 @@ export function buildInjectedScript() {
     if (!running && used >= 40000 && lastAt > 0) {
       var mins = Math.floor((Date.now() - lastAt) / 60000);
       if (mins >= 15) {
+        var shortDur = fmtIdleShort(mins);
         return {
           kind: 'idle',
           text: '❄ 已闲置 ' + fmtIdleZh(mins) + '，约 ' + fmtTokens(used) + ' 上下文缓存可能已过期；直接续聊将重算全量输入，建议先压缩。',
-          tip: '闲置 ' + fmtIdleZh(mins) + '，缓存可能已过期',
+          tip: '闲置 ' + fmtIdleZh(mins) + '，缓存可能已过期，点击查看详情或压缩',
+          pillText: '缓存或已过期 ' + shortDur,
+          compactText: '缓存过期 ' + shortDur,
         };
       }
     }
@@ -633,9 +668,31 @@ export function buildInjectedScript() {
         kind: 'overflow',
         text: '⚠ 上下文窗口已达 ' + Math.round(pct) + '%，随时可能触发截断，建议先压缩保留核心上下文。',
         tip: '上下文接近上限 (' + Math.round(pct) + '%)',
+        pillText: '',
+        compactText: '',
       };
     }
-    return { kind: '', text: '', tip: '' };
+    return { kind: '', text: '', tip: '', pillText: '', compactText: '' };
+  }
+
+  function renderCompactAction(data, pane) {
+    var cid = (pane && pane.convId) || (data && data.conversationId) || '';
+    if (!cid) return '';
+    var act = state.actionByConv[cid] || null;
+    var actState = (act && act.status) || '';
+    var compactDisabled = actState === 'sending';
+    var compactLabel = actState === 'sending'
+      ? '正在发送 /compact…'
+      : actState === 'sent'
+        ? '已触发压缩 ✓'
+        : actState === 'error'
+          ? '发送失败，请重试'
+          : '立即压缩上下文 (/compact)';
+    return '<button type="button" class="acr-compact-btn" data-acr-compact="1"' +
+      (actState ? (' data-state="' + escHtml(actState) + '"') : '') +
+      (compactDisabled ? ' disabled' : '') + '>' +
+      SVG_COMPACT + '<span>' + escHtml(compactLabel) + '</span>' +
+    '</button>';
   }
 
   function renderSessionPop(data) {
@@ -667,7 +724,7 @@ export function buildInjectedScript() {
       '</div>';
   }
 
-  function renderTokensPop(data) {
+  function renderTokensPop(data, pane) {
     var hitStr = Number.isFinite(data.cumCachePct) ? Math.round(data.cumCachePct) + '%' : '—';
     var hasSub = (data.subagentCount > 0 || data.subagentTotalTokens > 0);
     var subHtml = hasSub
@@ -676,6 +733,12 @@ export function buildInjectedScript() {
           '<div class="acr-kv"><span class="acr-k">主会话</span><span class="acr-v">' + fmtTokens(data.mainTotalTokens) + ' · ' + fmtInt(data.mainRequestCount) + ' 次</span></div>' +
           '<div class="acr-kv"><span class="acr-k">子代理 (' + fmtInt(data.subagentCount) + ')</span><span class="acr-v">' + fmtTokens(data.subagentTotalTokens) + ' · ' + fmtInt(data.subagentRequestCount) + ' 次</span></div>' +
         '</div>'
+      : '';
+    var diag = getCacheDiagnostics(data, pane);
+    var hasCacheWarn = (diag.kind === 'miss' || diag.kind === 'idle') && Boolean(diag.text);
+    var warnHtml = hasCacheWarn
+      ? '<div class="acr-notice" data-kind="' + escHtml(diag.kind) + '">' + escHtml(diag.text) + '</div>' +
+        renderCompactAction(data, pane)
       : '';
     return '' +
       '<div class="acr-head">' +
@@ -692,7 +755,8 @@ export function buildInjectedScript() {
         '<div class="acr-kv"><span class="acr-k">缓存读取</span><span class="acr-v">' + fmtInt(data.totalCacheRead) + ' tok</span></div>' +
         '<div class="acr-kv"><span class="acr-k">输出</span><span class="acr-v">' + fmtInt(data.totalOutput) + ' tok</span></div>' +
       '</div>' +
-      subHtml;
+      subHtml +
+      warnHtml;
   }
 
   function renderContextPop(data, pane) {
@@ -754,24 +818,7 @@ export function buildInjectedScript() {
         '</div>'
       : '';
 
-    var cid = (pane && pane.convId) || data.conversationId || '';
-    var act = cid ? state.actionByConv[cid] : null;
-    var actState = (act && act.status) || '';
-    var compactDisabled = !cid || actState === 'sending';
-    var compactLabel = actState === 'sending'
-      ? '正在发送 /compact…'
-      : actState === 'sent'
-        ? '已触发压缩 ✓'
-        : actState === 'error'
-          ? '发送失败，请重试'
-          : '立即压缩上下文 (/compact)';
-    var compactHtml = cid
-      ? '<button type="button" class="acr-compact-btn" data-acr-compact="1"' +
-          (actState ? (' data-state="' + escHtml(actState) + '"') : '') +
-          (compactDisabled ? ' disabled' : '') + '>' +
-          SVG_COMPACT + '<span>' + escHtml(compactLabel) + '</span>' +
-        '</button>'
-      : '';
+    var compactHtml = renderCompactAction(data, pane);
 
     return '' +
       '<div class="acr-head">' +
@@ -1022,7 +1069,7 @@ export function buildInjectedScript() {
       entry.timer = setTimeout(function () {
         if (state.actionByConv[cid] === entry) {
           delete state.actionByConv[cid];
-          if (state.activePane && state.activePanel === 'context') {
+          if (state.activePane && (state.activePanel === 'context' || state.activePanel === 'tokens')) {
             renderPopover();
             positionPopover();
           }
@@ -1030,7 +1077,7 @@ export function buildInjectedScript() {
       }, clearAfterMs);
     }
     state.actionByConv[cid] = entry;
-    if (state.activePane && state.activePanel === 'context') {
+    if (state.activePane && (state.activePanel === 'context' || state.activePanel === 'tokens')) {
       renderPopover();
       positionPopover();
     }
@@ -1147,7 +1194,7 @@ export function buildInjectedScript() {
     if (state.activePanel === 'session') {
       nextHtml = renderSessionPop(data);
     } else if (state.activePanel === 'tokens') {
-      nextHtml = renderTokensPop(data);
+      nextHtml = renderTokensPop(data, state.activePane);
     } else if (state.activePanel === 'context') {
       nextHtml = renderContextPop(data, state.activePane);
     }
@@ -1191,28 +1238,38 @@ export function buildInjectedScript() {
       ? (fmtInt(m.turns) + ' 轮 ' + fmtInt(m.steps) + ' 步' + (hasTps ? (' · ' + Math.round(m.decodeTps) + ' tok/s') : ''))
       : '0 轮 0 步';
 
-    // 2. Tokens button
+    // 2. Tokens button (in-place semantic badge replacement on cache warnings)
+    var diag = getCacheDiagnostics(m, pane);
+    var warnKind = (diag.kind === 'miss' || diag.kind === 'idle') ? diag.kind : '';
     var hasHit = Boolean(m && Number.isFinite(m.cumCachePct));
-    var tokText = m
-      ? (fmtCompactTok(m.totalTokens) + ' tok' + (hasHit ? (' · 缓存命中 ' + Math.round(m.cumCachePct) + '%') : ''))
-      : '0 tok';
+    var tokBase = m ? (fmtCompactTok(m.totalTokens) + ' tok') : '0 tok';
+    var tokInnerHtml = warnKind && diag.pillText
+      ? '<span>' + tokBase + '</span>' +
+        '<span class="acr-warn-sep">·</span>' +
+        '<span class="acr-warn-pill" data-kind="' + escHtml(warnKind) + '">' + escHtml(diag.pillText) + '</span>'
+      : '<span>' + (m ? (tokBase + (hasHit ? (' · 缓存命中 ' + Math.round(m.cumCachePct) + '%') : '')) : '0 tok') + '</span>';
 
-    // 3. Context circular ring button
+    // 3. Context circular ring button (narrow-pane fallback chip only when tokens segment is hidden)
     var pct = m && Number.isFinite(m.usedPct) ? Math.max(0, Math.min(100, m.usedPct)) : 0;
     var tierId = (m && m.tier && m.tier.id) || (pct >= 85 ? 'crit' : pct >= 60 ? 'warn' : 'ok');
-    var diag = getCacheDiagnostics(m, pane);
-    var dotKind = (diag.kind === 'miss' || diag.kind === 'idle') ? diag.kind : '';
     var r = 5.2;
     var circ = 2 * Math.PI * r;
     var active = (pct / 100) * circ;
     var pctTxt = m ? (Math.round(pct) + '%') : '0%';
+    var ctxWarnHtml = warnKind && diag.compactText
+      ? '<span class="acr-ctx-warn-chip">' +
+          '<span class="acr-warn-sep">·</span>' +
+          '<span class="acr-warn-pill" data-kind="' + escHtml(warnKind) + '">' + escHtml(diag.compactText) + '</span>' +
+        '</span>'
+      : '';
 
-    var renderKey = sessionText + '\\n' + tokText + '\\n' + pctTxt + '\\n' + tierId + '\\n' + dotKind + '\\n' + (active > 0 ? active.toFixed(2) : '0');
+    var renderKey = sessionText + '\\n' + tokInnerHtml + '\\n' + pctTxt + '\\n' + tierId + '\\n' + warnKind + '\\n' + (diag.compactText || '') + '\\n' + (active > 0 ? active.toFixed(2) : '0');
     if (renderKey === pane.lastBarRenderKey) return;
     pane.lastBarRenderKey = renderKey;
 
     pane.btns.session.innerHTML = SVG_GAUGE + '<span>' + sessionText + '</span>';
-    pane.btns.tokens.innerHTML = SVG_DB + '<span>' + tokText + '</span>';
+    pane.btns.tokens.title = warnKind ? (diag.tip || 'Token 用量') : 'Token 用量';
+    pane.btns.tokens.innerHTML = SVG_DB + tokInnerHtml;
     pane.btns.context.title = diag.tip || '上下文窗口';
     pane.btns.context.innerHTML =
       '<svg class="acr-ico" viewBox="0 0 16 16">' +
@@ -1222,7 +1279,7 @@ export function buildInjectedScript() {
         '</g>' +
       '</svg>' +
       '<span>' + pctTxt + '</span>' +
-      (dotKind ? '<span class="acr-warn-dot" data-kind="' + escHtml(dotKind) + '"></span>' : '');
+      ctxWarnHtml;
   }
 
   function isVisible(el) {

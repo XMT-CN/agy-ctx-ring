@@ -753,7 +753,7 @@ test('v1.3.0: telemetry extracts Top 3 post-checkpoint consumers with tool label
 
 test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /compact', async () => {
   const script = buildInjectedScript();
-  assert.ok(script.includes("var VERSION = '1.3.0';"));
+  assert.ok(script.includes("var VERSION = '1.3.1';"));
   // Syntax check
   new vm.Script(script);
 
@@ -890,13 +890,17 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   vm.runInNewContext(script, ctx);
 
   const api = ctx.window.__agyCtxRing;
+  const tokBtn = createdButtons.find((b) => b.getAttribute('data-panel') === 'tokens');
   const ctxBtn = createdButtons.find((b) => b.getAttribute('data-panel') === 'context');
+  assert.ok(tokBtn, 'tokens button mounted');
   assert.ok(ctxBtn, 'context button mounted');
   ctxBtn.dispatch('click');
 
-  // 1. Miss streak + Top 3 consumers
+  // 1. Miss streak + Top 3 consumers: in-place semantic pill on tokens bar + narrow fallback chip on context bar
   api.update({
     conversationId: convId,
+    totalTokens: 1500000,
+    cumCachePct: 70,
     usedTokens: 120000,
     remainingTokens: 392000,
     limitTokens: 512000,
@@ -912,8 +916,13 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
     ],
     breakdown: [],
   });
-  assert.ok(ctxBtn.innerHTML.includes('acr-warn-dot'));
-  assert.ok(ctxBtn.innerHTML.includes('data-kind="miss"'));
+  assert.ok(!ctxBtn.innerHTML.includes('acr-warn-dot'), 'no unexplained warn dot');
+  assert.ok(tokBtn.innerHTML.includes('acr-warn-pill'), 'tokens bar shows semantic pill');
+  assert.ok(tokBtn.innerHTML.includes('data-kind="miss"'));
+  assert.ok(tokBtn.innerHTML.includes('连续3步未命中'));
+  assert.ok(!tokBtn.innerHTML.includes('缓存命中 70%'), 'in-place replaces cache-hit suffix');
+  assert.ok(ctxBtn.innerHTML.includes('acr-ctx-warn-chip'), 'context bar carries narrow-pane fallback chip');
+  assert.ok(ctxBtn.innerHTML.includes('连失×3'));
   assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
   assert.ok(popEl.innerHTML.includes('read_file · context_breakdown.go'));
   assert.ok(popEl.innerHTML.includes('立即压缩上下文 (/compact)'));
@@ -928,8 +937,11 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   popEl.dispatch('click', { target: fakeJumpTarget });
   assert.equal(scrolledStep, 5);
 
-  // 3. Re-open and click delegated /compact button -> triggers __agyCtxRingAction
-  ctxBtn.dispatch('click');
+  // 3. Open Tokens popover during warning -> shows notice + one-click /compact button and triggers RPC
+  tokBtn.dispatch('click');
+  assert.ok(popEl.innerHTML.includes('Token 用量'));
+  assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
+  assert.ok(popEl.innerHTML.includes('立即压缩上下文 (/compact)'));
   const fakeCompactTarget = {
     closest: (sel) => (sel === '[data-acr-compact]' ? {} : null),
   };
@@ -940,9 +952,11 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   assert.equal(actionCalls[0].conversationId, convId);
   assert.ok(popEl.innerHTML.includes('已触发压缩 ✓'));
 
-  // 4. Idle stale warning when cacheMissStreak = 0, used >= 40K, idle >= 20m
+  // 4. Idle stale warning when cacheMissStreak = 0, used >= 40K, idle >= 25m
   api.update({
     conversationId: convId,
+    totalTokens: 820000,
+    cumCachePct: 82,
     usedTokens: 65000,
     remainingTokens: 447000,
     limitTokens: 512000,
@@ -956,6 +970,32 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
     topConsumers: [],
     breakdown: [],
   });
-  assert.ok(ctxBtn.innerHTML.includes('data-kind="idle"'));
+  assert.ok(tokBtn.innerHTML.includes('data-kind="idle"'));
+  assert.ok(tokBtn.innerHTML.includes('缓存或已过期 25m'));
+  assert.ok(ctxBtn.innerHTML.includes('缓存过期 25m'));
   assert.ok(popEl.innerHTML.includes('已闲置 25 分钟'));
+
+  // 5. Normal state restores cache-hit text and hides warning/compact in Tokens popover
+  api.update({
+    conversationId: convId,
+    totalTokens: 820000,
+    cumCachePct: 82,
+    usedTokens: 65000,
+    remainingTokens: 447000,
+    limitTokens: 512000,
+    usedPct: 12.7,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 0,
+    cacheMissTokens: 0,
+    isRunning: false,
+    lastActivityMs: Date.now(),
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(tokBtn.innerHTML.includes('缓存命中 82%'));
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-pill'));
+  assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-chip'));
+  assert.ok(!popEl.innerHTML.includes('acr-notice'));
+  assert.ok(!popEl.innerHTML.includes('data-acr-compact'));
 });
