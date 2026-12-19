@@ -6,11 +6,18 @@
  */
 
 import { startCdpInjector } from './cdp_injector.mjs';
+import { sendCompactCommand } from './ls_client.mjs';
 import { readConversationMetrics, readRecentConversationMetrics } from './telemetry.mjs';
 
 const cdp = startCdpInjector({
   readMetrics: (convId) => readConversationMetrics(convId),
   readRecentMetrics: (limit) => readRecentConversationMetrics(limit),
+  onAction: async ({ action, conversationId }) => {
+    if (action === 'compact') {
+      return sendCompactCommand(conversationId);
+    }
+    return { ok: false, error: 'unknown_action' };
+  },
 });
 
 const shutdown = async () => {

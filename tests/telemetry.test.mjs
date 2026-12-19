@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,7 +9,14 @@ import vm from 'node:vm';
 
 import { computeMetricsSig } from '../sidecars/ctx_ring/cdp_injector.mjs';
 import {
+  clearDiscoveryCache,
+  discoverLanguageServer,
+  parseDaemonDiscoveryRecord,
+  sendCompactCommand,
+} from '../sidecars/ctx_ring/ls_client.mjs';
+import {
   DECODE_TPS_GATES,
+  estimateTokensCjk,
   normalizeModelKey,
   readConversationMetrics,
 } from '../sidecars/ctx_ring/telemetry.mjs';
@@ -516,4 +524,438 @@ test('ui_shared popover renders single-line for 1 model and dual-line for >1 mod
     totalTokens: 100, lastCacheTokens: 0, cumCacheTokens: 0, requestCount: 1, breakdown: [],
   });
   assert.notEqual(s1, s2);
+});
+
+test('v1.3.0: ls_client discovers active hub daemon and sends /compact ConnectRPC', async () => {
+  const recHttp = parseDaemonDiscoveryRecord(
+    { pid: process.pid, httpsPort: 0, httpPort: 63992, csrfToken: 'tok-abc', lsVersion: '2.42.0', subclientType: 'hub' },
+    'hub_63992.json',
+    1000
+  );
+  assert.equal(recHttp.scheme, 'http');
+  assert.equal(recHttp.port, 63992);
+  assert.equal(recHttp.isHub, true);
+  assert.equal(recHttp.rank, 3);
+
+  const recHttps = parseDaemonDiscoveryRecord(
+    { pid: process.pid, httpsPort: 62700, httpPort: 0, csrfToken: 'tok-tls' },
+    'ls_62700.json',
+    2000
+  );
+  assert.equal(recHttps.scheme, 'https');
+  assert.equal(recHttps.port, 62700);
+  assert.equal(recHttps.rank, 2);
+
+  let received = null;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (req.url.endsWith('/GetCascadeModelConfigData')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ clientModelConfigs: [{ modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }] }));
+        return;
+      }
+      if (req.url.endsWith('/GetSlashCommands')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            commands: [
+              {
+                info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM', icon: 'collapse_all' },
+                title: 'compact',
+              },
+            ],
+          })
+        );
+        return;
+      }
+      received = {
+        method: req.method,
+        url: req.url,
+        csrf: req.headers['x-codeium-csrf-token'],
+        proto: req.headers['connect-protocol-version'],
+        msgId: req.headers['x-client-message-id'],
+        body,
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const root = mkdtempSync(join(tmpdir(), 'acr-ls-'));
+  try {
+    // Write a stale dead-PID file + a live ls file + a live hub file pointing to our mock server
+    writeFileSync(
+      join(root, 'hub_dead.json'),
+      JSON.stringify({ pid: 999999, httpsPort: 0, httpPort: 1, csrfToken: 'dead' })
+    );
+    writeFileSync(
+      join(root, 'ls_other.json'),
+      JSON.stringify({ pid: process.pid, httpsPort: 0, httpPort: 2, csrfToken: 'ls-tok' })
+    );
+    writeFileSync(
+      join(root, 'hub_live.json'),
+      JSON.stringify({ pid: process.pid, httpsPort: 0, httpPort: port, csrfToken: 'secret-csrf', subclientType: 'hub' })
+    );
+
+    clearDiscoveryCache();
+    const found = discoverLanguageServer({
+      daemonDirs: [root],
+      forceRefresh: true,
+      checkPid: (pid) => pid === process.pid,
+    });
+    assert.ok(found);
+    assert.equal(found.port, port);
+    assert.equal(found.scheme, 'http');
+
+    const res = await sendCompactCommand('11111111-2222-3333-4444-555555555555', {
+      daemonDirs: [root],
+      checkPid: (pid) => pid === process.pid,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.via, 'rpc');
+    assert.equal(received.method, 'POST');
+    assert.equal(received.url, '/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage');
+    assert.equal(received.csrf, 'secret-csrf');
+    assert.equal(received.proto, '1');
+    assert.ok(received.msgId && received.msgId.startsWith('acr-'));
+    assert.deepEqual(received.body, {
+      cascadeId: '11111111-2222-3333-4444-555555555555',
+      items: [
+        {
+          item: {
+            slashCommand: {
+              info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM', icon: 'collapse_all' },
+            },
+          },
+        },
+      ],
+    });
+  } finally {
+    clearDiscoveryCache();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('v1.3.0: telemetry tracks cacheMissStreak accurately (no false alarm on Turn 1 or single model switch)', () => {
+  // Case A: Turn 1 cold -> Turn 2 miss -> Turn 3 miss => streak 2
+  withTempConvDb(
+    [
+      { input: 30000, cacheRead: 0, output: 100, m21: 'Gemini 4 Neon' },
+      { input: 32000, cacheRead: 0, output: 100, m21: 'Gemini 4 Neon' },
+      { input: 34000, cacheRead: 0, output: 100, m21: 'Gemini 4 Neon' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.cacheMissStreak, 2);
+      assert.equal(m.cacheMissTokens, 66000);
+    }
+  );
+
+  // Case B: Cache hit resets streak; single model switch gives streak 1 (below >=2 threshold)
+  withTempConvDb(
+    [
+      { input: 30000, cacheRead: 0, output: 100, m21: 'Gemini 4 Neon' },
+      { input: 2000, cacheRead: 30000, output: 100, m21: 'Gemini 4 Neon' },
+      { input: 35000, cacheRead: 0, output: 100, m21: 'Gemini 4 Carbon' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.cacheMissStreak, 1);
+      assert.equal(m.lastCacheColdReason, 'model_switch');
+    }
+  );
+
+  // Case C: Two consecutive misses after model switch => streak 2 (triggers warning)
+  withTempConvDb(
+    [
+      { input: 30000, cacheRead: 0, output: 100, m21: 'Gemini 4 Neon' },
+      { input: 35000, cacheRead: 0, output: 100, m21: 'Gemini 4 Carbon' },
+      { input: 36000, cacheRead: 0, output: 100, m21: 'Gemini 4 Carbon' },
+    ],
+    ({ convId, convDir, brainDir }) => {
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.cacheMissStreak, 2);
+      assert.equal(m.cacheMissTokens, 71000);
+    }
+  );
+});
+
+test('v1.3.0: telemetry extracts Top 3 post-checkpoint consumers with tool labels & turn indices', () => {
+  assert.ok(estimateTokensCjk('你好世界') >= 4);
+  withTempConvDb(
+    [{ input: 5000, cacheRead: 45000, output: 500, m21: 'Gemini 4 Neon' }],
+    ({ convId, convDir, brainDir }) => {
+      const logsDir = join(brainDir, convId, '.system_generated', 'logs');
+      mkdirSync(logsDir, { recursive: true });
+      const lines = [
+        // Pre-checkpoint giant step (must be excluded after CHECKPOINT)
+        JSON.stringify({
+          step_index: 1,
+          type: 'GENERIC',
+          status: 'DONE',
+          created_at: '2026-12-19T01:00:00Z',
+          content: 'X'.repeat(40000),
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'CHECKPOINT',
+          status: 'DONE',
+          created_at: '2026-12-19T01:05:00Z',
+          content: 'Summary '.repeat(1000),
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: '2026-12-19T01:06:00Z',
+          content: '<USER_REQUEST>\n' + '帮我分析源码问题。'.repeat(200) + '\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-12-19T01:06:10Z',
+          thinking: '思考分析步骤 '.repeat(600),
+          content: '简短回复',
+          tool_calls: [{ name: 'read_file', args: { Path: '"/Users/wulp/demo/context_breakdown.go"' } }],
+        }),
+        JSON.stringify({
+          step_index: 5,
+          type: 'GENERIC',
+          status: 'DONE',
+          created_at: '2026-12-19T01:06:15Z',
+          content: 'package proxy\n' + 'const line = 1234567890;\n'.repeat(1200),
+        }),
+      ];
+      writeFileSync(join(logsDir, 'transcript_full.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.compacted, true);
+      assert.equal(m.topConsumers.length, 3);
+      // Pre-checkpoint step 1 & checkpoint step 2 must NOT appear
+      assert.ok(m.topConsumers.every((x) => x.stepIndex >= 3));
+      // Largest post-checkpoint step is step 5 (read_file · context_breakdown.go)
+      assert.equal(m.topConsumers[0].stepIndex, 5);
+      assert.equal(m.topConsumers[0].turnIndex, 1);
+      assert.ok(m.topConsumers[0].label.includes('read_file'));
+      assert.ok(m.topConsumers[0].label.includes('context_breakdown.go'));
+      assert.equal(m.isRunning, false);
+      assert.ok(m.lastActivityMs >= Date.parse('2026-12-19T01:06:15Z'));
+    }
+  );
+});
+
+test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /compact', async () => {
+  const script = buildInjectedScript();
+  assert.ok(script.includes("var VERSION = '1.3.0';"));
+  // Syntax check
+  new vm.Script(script);
+
+  const convId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const createdButtons = [];
+  let popEl = null;
+  let scrolledStep = null;
+  const actionCalls = [];
+
+  function makeEl(tag) {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      dataset: {},
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      offsetWidth: 296,
+      offsetHeight: 340,
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      appendChild(c) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      },
+      insertBefore(c) {
+        c.parentNode = this;
+        this.children.unshift(c);
+        return c;
+      },
+      insertAdjacentElement(_pos, c) {
+        c.parentNode = this.parentNode;
+        return c;
+      },
+      remove() {
+        this.isConnected = false;
+      },
+      contains(t) {
+        return t === this;
+      },
+      closest() {
+        return null;
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getBoundingClientRect: () => ({ left: 120, right: 320, top: 420, bottom: 448, width: 800, height: 28 }),
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      removeEventListener() {},
+      dispatch(type, ev = {}) {
+        const fn = listeners.get(type);
+        if (fn) fn({ stopPropagation() {}, preventDefault() {}, target: this, ...ev });
+      },
+    };
+    return el;
+  }
+
+  const stepNode5 = makeEl('div');
+  stepNode5.setAttribute('data-step-index', '5');
+  stepNode5.scrollIntoView = () => {
+    scrolledStep = 5;
+  };
+
+  const viewEl = makeEl('div');
+  viewEl.__reactFiber$test = { memoizedProps: { conversationId: convId }, return: null };
+  viewEl.querySelector = (sel) => (sel === '[data-step-index="5"]' ? stepNode5 : null);
+
+  const footer = makeEl('div');
+  footer.closest = (sel) => (sel === '[data-testid="conversation-view"]' ? viewEl : null);
+  const trigger = makeEl('button');
+  trigger.parentNode = footer;
+  trigger.closest = (sel) => (sel === '.agy-composer-footer' ? footer : null);
+
+  const documentMock = {
+    head: makeEl('head'),
+    body: makeEl('body'),
+    getElementById: (id) => (id === 'agy-ctx-ring-pop' ? popEl : null),
+    createElement(tag) {
+      const el = makeEl(tag);
+      if (tag === 'button') createdButtons.push(el);
+      if (tag === 'div' && !popEl) {
+        const origAppend = documentMock.body.appendChild.bind(documentMock.body);
+        documentMock.body.appendChild = (c) => {
+          if (c.id === 'agy-ctx-ring-pop') popEl = c;
+          return origAppend(c);
+        };
+      }
+      return el;
+    },
+    querySelector: (sel) => (sel === '[data-testid="conversation-view"]' ? viewEl : null),
+    querySelectorAll: (sel) => (sel === '[data-testid="permissions-selector-trigger"]' ? [trigger] : []),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ctx = {
+    window: {
+      innerWidth: 1200,
+      innerHeight: 800,
+      location: { pathname: `/c/${convId}` },
+      addEventListener() {},
+      removeEventListener() {},
+      __agyCtxRingAction: (raw) => {
+        const req = JSON.parse(raw);
+        actionCalls.push(req);
+        ctx.window.__agyCtxRing.onActionResult({ reqId: req.reqId, ok: true, via: 'rpc' });
+      },
+    },
+    document: documentMock,
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    Set, Map, WeakMap, Array, Object, Number, String, Boolean, Math, JSON, Date, Promise,
+    setTimeout, clearTimeout, queueMicrotask,
+  };
+  ctx.window.window = ctx.window;
+  vm.runInNewContext(script, ctx);
+
+  const api = ctx.window.__agyCtxRing;
+  const ctxBtn = createdButtons.find((b) => b.getAttribute('data-panel') === 'context');
+  assert.ok(ctxBtn, 'context button mounted');
+  ctxBtn.dispatch('click');
+
+  // 1. Miss streak + Top 3 consumers
+  api.update({
+    conversationId: convId,
+    usedTokens: 120000,
+    remainingTokens: 392000,
+    limitTokens: 512000,
+    usedPct: 23.4,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 3,
+    cacheMissTokens: 96000,
+    isRunning: false,
+    lastActivityMs: Date.now(),
+    topConsumers: [
+      { stepIndex: 5, turnIndex: 1, kind: 'tool', label: 'read_file · context_breakdown.go', tokens: 7800 },
+    ],
+    breakdown: [],
+  });
+  assert.ok(ctxBtn.innerHTML.includes('acr-warn-dot'));
+  assert.ok(ctxBtn.innerHTML.includes('data-kind="miss"'));
+  assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
+  assert.ok(popEl.innerHTML.includes('read_file · context_breakdown.go'));
+  assert.ok(popEl.innerHTML.includes('立即压缩上下文 (/compact)'));
+
+  // 2. Click delegated Top 3 jump button
+  const fakeJumpTarget = {
+    closest: (sel) =>
+      sel === '[data-acr-jump-step]'
+        ? { getAttribute: (k) => (k === 'data-acr-jump-step' ? '5' : '1') }
+        : null,
+  };
+  popEl.dispatch('click', { target: fakeJumpTarget });
+  assert.equal(scrolledStep, 5);
+
+  // 3. Re-open and click delegated /compact button -> triggers __agyCtxRingAction
+  ctxBtn.dispatch('click');
+  const fakeCompactTarget = {
+    closest: (sel) => (sel === '[data-acr-compact]' ? {} : null),
+  };
+  popEl.dispatch('click', { target: fakeCompactTarget });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(actionCalls.length, 1);
+  assert.equal(actionCalls[0].action, 'compact');
+  assert.equal(actionCalls[0].conversationId, convId);
+  assert.ok(popEl.innerHTML.includes('已触发压缩 ✓'));
+
+  // 4. Idle stale warning when cacheMissStreak = 0, used >= 40K, idle >= 20m
+  api.update({
+    conversationId: convId,
+    usedTokens: 65000,
+    remainingTokens: 447000,
+    limitTokens: 512000,
+    usedPct: 12.7,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 0,
+    cacheMissTokens: 0,
+    isRunning: false,
+    lastActivityMs: Date.now() - 25 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(ctxBtn.innerHTML.includes('data-kind="idle"'));
+  assert.ok(popEl.innerHTML.includes('已闲置 25 分钟'));
 });

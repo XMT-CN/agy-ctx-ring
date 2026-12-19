@@ -6,7 +6,7 @@
 
 **零侵入的 Antigravity 输入框底栏 HUD 与点击浮窗插件——实时展示会话统计、Token 用量与原生上下文 5 项精确构成。**
 
-[![Release](https://img.shields.io/badge/release-v1.2.12-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.3.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#工作原理与隐私说明)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#一键安装)
@@ -33,7 +33,7 @@
 
 - **会话统计**：轮次、步数、模型耗时、工具调用壁钟耗时（区间合并去重）、平均首字延迟（TTFT）、纯流式输出速度（`tok/s`，严格不含 TTFT，自动剔除 `<0.8s` 缓冲冲高与网络卡死离群噪点，切模型后自动区分「当前模型速度」与「全会话均速」）。
 - **Token 用量**：主会话 + 全部派生子代理 / Swarm Worker 的递归汇总总用量（自动对 Fork 克隆行去重）、全局缓存命中率、未缓存输入、缓存读取与输出明细；存在子代理时额外显示「主会话 / 子代理」拆分行。
-- **上下文窗口**：进度圆环与占用分级（`正常` / `占用偏高` / `接近上限`）、压缩状态徽标（`已压缩`）、已用 / 剩余 / 窗口上限、本次缓存（含切模型冷启动提示），以及直接解析自 Antigravity 原生 `gen_metadata` 的 **5 项构成明细**（系统提示与规则 · 子智能体与系统消息 · 工具调用与输出 · 模型思考与回复 · 用户输入）。
+- **上下文窗口**：进度圆环与占用分级（`正常` / `占用偏高` / `接近上限`）、压缩状态徽标（`已压缩`）、底栏微状态点与顶部预警条（连续缓存未命中 `>= 2` 次 / 闲置 `>= 15 分钟` 缓存可能失效）、已用 / 剩余 / 窗口上限、本次缓存（含切模型冷启动提示）、直接解析自 Antigravity 原生 `gen_metadata` 的 **5 项构成明细**（系统提示与规则 · 子智能体与系统消息 · 工具调用与输出 · 模型思考与回复 · 用户输入）、**Top 3 高耗步骤点击直达高亮**，以及基于本地 Language Server ConnectRPC 的**一键原生 `/compact` 压缩**。
 
 ---
 
@@ -48,6 +48,7 @@
   - 结合 Chromium `window.navigation`（`currententrychange`）、`popstate` 与 `queueMicrotask` 监听，切换会话**同帧秒出**；
   - 通过 CDP `Runtime.addBinding` 反向唤醒 sidecar，切换后约 5–15 ms 即同步最新 SQLite 状态。
 - **新会话瞬时归零**：进入新会话（`/`）或 `.db` 尚未生成时立刻显示 `0 轮 0 步 · 0 tok · 0%`，不会串读上一条历史会话。
+- **高耗步骤 Top 3 直达、缓存双预警与一键 `/compact`**：自动分析上次压缩（`CHECKPOINT`）之后最占上下文的 Top 3 步骤（将工具输出与触发它的 `PLANNER_RESPONSE` 工具调用配对命名），点击即可平滑滚动并高亮闪烁定位；当检测到连续 `>= 2` 次缓存未命中或闲置 `>= 15 分钟` 且上下文较大时给出克制提醒；点击浮窗底部「压缩上下文 `/compact`」直接通过本地 `127.0.0.1` Language Server ConnectRPC（结构化 `slashCommand`，带 DOM 输入框回退）触发原生压缩。
 - **纯无头后台服务（`has_web_ui: false`）**：不在右上角或侧边栏产生多余 Tab，直接使用 Antigravity 内置 Node 24 运行时，零第三方 npm 依赖。
 
 ---
@@ -96,10 +97,11 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/install.sh
 flowchart LR
   A["~/.gemini/antigravity/conversations/*.db<br/>（SQLite 只读）"] --> B["无头 Sidecar 服务<br/>（Antigravity 内置 Node 24）"]
   B -->|"127.0.0.1 本地 DevToolsActivePort (CDP)"| C["Antigravity 输入框底栏与浮窗"]
-  C -->|"Runtime.addBinding 即时唤醒"| B
+  C -->|"Runtime.addBinding 即时唤醒与动作回传"| B
+  B -->|"127.0.0.1 本地 LS ConnectRPC (/compact)"| D["Antigravity Language Server<br/>(~/.gemini/antigravity/daemon/*.json)"]
 ```
 
-- **100% 本地只读**：使用 `{ readOnly: true }` 打开本地会话 `.db`，仅读取 `gen_metadata` 与 `steps`；**不修改任何数据库或 `config.json`，也无任何外部联网或统计上报**。
+- **100% 本地无侵入**：使用 `{ readOnly: true }` 打开本地会话 `.db`，仅在本地读取 `gen_metadata`、`steps` 与会话 transcript；仅在用户主动点击「压缩上下文」时向本地 `127.0.0.1` Language Server 发送原生 `/compact` 请求，**不修改任何数据库或 `config.json`，无任何外部联网或统计上报**。
 - **零外部依赖**：直接利用 Antigravity 自带 Node 24 的 `node:sqlite`、全局 `WebSocket` 与 `fetch`，无需安装任何依赖或编译原生模块。
 
 ---
@@ -173,7 +175,8 @@ agy-ctx-ring/
 │   └── ctx_ring/
 │       ├── sidecar.json       # 无头 Sidecar 配置 (has_web_ui: false)
 │       ├── main.mjs           # 守护进程入口
-│       ├── telemetry.mjs      # 只读 SQLite 与原生 ctx[3] protobuf 解析器
+│       ├── ls_client.mjs      # 本地 Antigravity Language Server 发现与 ConnectRPC 客户端
+│       ├── telemetry.mjs      # 只读 SQLite、原生 ctx[3] 解析与 Top 3 高耗步骤分析
 │       ├── cdp_injector.mjs   # 本地 CDP 注入器 + Runtime.addBinding + 40 会话预加载
 │       └── ui_shared.mjs      # 原生风格三段底栏与点击浮窗 UI
 └── scripts/

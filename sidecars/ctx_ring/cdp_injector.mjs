@@ -159,6 +159,12 @@ class CdpSession {
 }
 
 export function computeMetricsSig(metrics) {
+  const idleMins =
+    !metrics.isRunning &&
+    (metrics.usedTokens || 0) >= 40000 &&
+    Number(metrics.lastActivityMs) > 0
+      ? Math.max(0, Math.floor((Date.now() - Number(metrics.lastActivityMs)) / 60000))
+      : 0;
   return JSON.stringify({
     c: metrics.conversationId,
     u: metrics.usedTokens,
@@ -181,11 +187,18 @@ export function computeMetricsSig(metrics) {
     r: metrics.requestCount,
     cp: metrics.compactedCount || 0,
     cs: metrics.lastCacheColdReason || '',
+    cms: metrics.cacheMissStreak || 0,
+    cmt: metrics.cacheMissTokens || 0,
+    run: metrics.isRunning ? 1 : 0,
+    idle: idleMins >= 15 ? idleMins : 0,
+    tc: Array.isArray(metrics.topConsumers)
+      ? metrics.topConsumers.map((x) => `${x.stepIndex}:${x.tokens}`)
+      : [],
     b: Array.isArray(metrics.breakdown) ? metrics.breakdown.map((x) => x.tokens) : [],
   });
 }
 
-export function startCdpInjector({ readMetrics, readRecentMetrics }) {
+export function startCdpInjector({ readMetrics, readRecentMetrics, onAction }) {
   const portFile = getDevToolsPortFile();
   const injectedBundle = buildInjectedScript();
 
@@ -200,11 +213,54 @@ export function startCdpInjector({ readMetrics, readRecentMetrics }) {
   };
 
   const entries = new Map();
+  const followupTimers = new Set();
   let timer = null;
   let stopped = false;
   let busy = false;
   let rerunRequested = false;
   let nextDiscoverAt = 0;
+
+  function scheduleFollowupTicks(delaysMs = [1000, 3000, 6000, 10000]) {
+    for (const ms of delaysMs) {
+      const t = setTimeout(() => {
+        followupTimers.delete(t);
+        if (!stopped) requestImmediateTick();
+      }, ms);
+      followupTimers.add(t);
+    }
+  }
+
+  async function handlePageAction(entry, rawPayload) {
+    let req;
+    try {
+      req = JSON.parse(String(rawPayload || '{}'));
+    } catch {
+      return;
+    }
+    const reqId = typeof req?.reqId === 'string' ? req.reqId : '';
+    const action = typeof req?.action === 'string' ? req.action : '';
+    const conversationId = typeof req?.conversationId === 'string' ? req.conversationId.trim() : '';
+
+    let result = { ok: false, error: 'unsupported_action' };
+    if (typeof onAction === 'function') {
+      try {
+        const res = await onAction({ action, conversationId, reqId });
+        result = res && typeof res === 'object' ? res : { ok: Boolean(res) };
+      } catch (err) {
+        result = { ok: false, error: err?.message || 'action_error' };
+      }
+    }
+
+    if (stopped || entries.get(entry.id) !== entry) return;
+    try {
+      await entry.session.evalJs(
+        `window.__agyCtxRing && window.__agyCtxRing.onActionResult && window.__agyCtxRing.onActionResult(${JSON.stringify({ reqId, ...result })})`
+      );
+    } catch {}
+    if (action === 'compact' && result.ok) {
+      scheduleFollowupTicks();
+    }
+  }
 
   function requestImmediateTick() {
     if (stopped) return;
@@ -309,8 +365,12 @@ export function startCdpInjector({ readMetrics, readRecentMetrics }) {
             }
           },
           (method, params) => {
-            if (method === 'Runtime.bindingCalled' && params?.name === '__agyCtxRingNotify') {
-              requestImmediateTick();
+            if (method === 'Runtime.bindingCalled') {
+              if (params?.name === '__agyCtxRingNotify') {
+                requestImmediateTick();
+              } else if (params?.name === '__agyCtxRingAction') {
+                handlePageAction(entry, params?.payload);
+              }
             }
           }
         );
@@ -320,6 +380,7 @@ export function startCdpInjector({ readMetrics, readRecentMetrics }) {
           try {
             await session.send('Runtime.enable');
             await session.send('Runtime.addBinding', { name: '__agyCtxRingNotify' });
+            await session.send('Runtime.addBinding', { name: '__agyCtxRingAction' });
           } catch {}
           await session.evalJs(injectedBundle);
           entries.set(entry.id, entry);
@@ -445,6 +506,10 @@ export function startCdpInjector({ readMetrics, readRecentMetrics }) {
     stop: async () => {
       stopped = true;
       if (timer) clearInterval(timer);
+      for (const ft of followupTimers) {
+        clearTimeout(ft);
+      }
+      followupTimers.clear();
       for (const entry of [...entries.values()]) {
         if (entry.preloadTimer) {
           clearTimeout(entry.preloadTimer);

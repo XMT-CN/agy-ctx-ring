@@ -6,7 +6,7 @@
 
 **Zero-patch native composer HUD & click popovers for Antigravity — session stats, token usage, and native context breakdown.**
 
-[![Release](https://img.shields.io/badge/release-v1.2.12-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.3.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#architecture--privacy)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#quick-start)
@@ -33,7 +33,7 @@ Clicking any of the three segments opens a compact floating popover right above 
 
 - **Session Stats (`会话统计`)**: turns, steps, model wall time, deduplicated tool call wall time, average TTFT, and pure-streaming Clean Decode TPS (`tok/s`, strictly excluding TTFT, denoised against `<0.8s` buffered flush spikes and network stalls, with automatic active-model vs session-overall split on model switches).
 - **Token Usage (`Token 用量`)**: cumulative total tokens (recursively aggregated across the main conversation and all spawned subagents / Swarm workers with Fork deduplication), global cache hit rate, uncached input, cache read, output tokens, plus main/subagent split rows when subagents exist.
-- **Context Window (`上下文窗口`)**: ring progress (`正常` / `占用偏高` / `接近上限`), compaction indicator (`已压缩`), used / remaining / window cap, per-request cache hit (with model-switch cold-start indicator), plus the **5-category breakdown** decoded from Antigravity's native `gen_metadata` (`系统提示与规则` · `子智能体与系统消息` · `工具调用与输出` · `模型思考与回复` · `用户输入`).
+- **Context Window (`上下文窗口`)**: ring progress (`正常` / `占用偏高` / `接近上限`), compaction indicator (`已压缩`), subtle cache-warning dot & popover notice banner (for consecutive cache misses `>= 2` or idle stale cache `>= 15m`), used / remaining / window cap, per-request cache hit (with model-switch cold-start indicator), the **5-category breakdown** decoded from Antigravity's native `gen_metadata` (`系统提示与规则` · `子智能体与系统消息` · `工具调用与输出` · `模型思考与回复` · `用户输入`), **Top 3 high-consumption steps** with click-to-scroll & highlight flash, and a **one-click `/compact`** button powered by Antigravity's local Language Server ConnectRPC.
 
 ---
 
@@ -48,6 +48,7 @@ Clicking any of the three segments opens a compact floating popover right above 
   - Hooks Chromium `window.navigation` (`currententrychange`), `popstate`, and a `queueMicrotask` `MutationObserver` to re-render in the same paint frame (~0 ms);
   - Registers a CDP `Runtime.addBinding` wakeup channel so fresh SQLite metrics sync in ~5–15 ms without waiting for polling intervals.
 - **Instant New-Chat Reset**: Resets cleanly to `0 轮 0 步 · 0 tok · 0%` on `/` or before a conversation `.db` exists (no stale data leaked from previous chats).
+- **High-Consumption Step Diagnostics & One-Click `/compact`**: Identifies the Top 3 post-checkpoint context consumers (pairing tool outputs with their triggering `PLANNER_RESPONSE` tool calls for crisp labels), jumps & flashes the exact step in the conversation on click, alerts on consecutive cache misses (`>= 2`) or idle cache expiry (`>= 15m`), and triggers native `/compact` directly from the popover via Antigravity's local `127.0.0.1` Language Server daemon (`SendUserCascadeMessage` structured `slashCommand`, with DOM composer fallback).
 - **Headless Sidecar (`has_web_ui: false`)**: Adds zero extra sidebar tabs or Auxiliary Pane clutter, and runs directly on Antigravity's bundled Node 24 runtime with zero npm dependencies.
 
 ---
@@ -96,10 +97,11 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/install.sh
 flowchart LR
   A["~/.gemini/antigravity/conversations/*.db<br/>(SQLite readOnly)"] --> B["Headless Sidecar<br/>Antigravity Node 24"]
   B -->|"127.0.0.1 DevToolsActivePort (CDP)"| C["Antigravity Workbench<br/>Composer Footer & Popovers"]
-  C -->|"Runtime.addBinding instant wakeup"| B
+  C -->|"Runtime.addBinding wakeup & actions"| B
+  B -->|"127.0.0.1 local LS ConnectRPC (/compact)"| D["Antigravity Language Server<br/>(~/.gemini/antigravity/daemon/*.json)"]
 ```
 
-- **100% Local & Read-Only**: Opens conversation SQLite files with `{ readOnly: true }`, reads `gen_metadata` and `steps` strictly locally, makes **zero** outbound network requests, and never writes to Antigravity's database or `config.json`.
+- **100% Local & Non-Invasive**: Opens conversation SQLite files with `{ readOnly: true }`, reads `gen_metadata`, `steps`, and local transcripts strictly locally, calls only the loopback `127.0.0.1` Antigravity Language Server on explicit user click (for `/compact`), makes **zero** outbound network requests, and never writes to Antigravity's database or `config.json`.
 - **Zero External Dependencies**: Uses Antigravity's built-in `node:sqlite`, global `WebSocket`, and `fetch` — nothing to compile or `npm install`.
 
 ---
@@ -173,7 +175,8 @@ agy-ctx-ring/
 │   └── ctx_ring/
 │       ├── sidecar.json       # Headless sidecar configuration (has_web_ui: false)
 │       ├── main.mjs           # Daemon entrypoint
-│       ├── telemetry.mjs      # Read-only SQLite + native ctx[3] protobuf decoder
+│       ├── ls_client.mjs      # Local Antigravity Language Server discovery & ConnectRPC client
+│       ├── telemetry.mjs      # Read-only SQLite, native ctx[3] decoder & Top-3 step analyzer
 │       ├── cdp_injector.mjs   # Loopback CDP injector + Runtime.addBinding + 40-conv preload
 │       └── ui_shared.mjs      # Native-themed 3-segment composer bar & click popovers
 └── scripts/

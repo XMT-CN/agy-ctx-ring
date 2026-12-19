@@ -334,11 +334,163 @@ const BAR_AND_POP_CSS = `
 #agy-ctx-ring-pop .acr-c-tools    { background: var(--color-orange-500, #e0712f); }
 #agy-ctx-ring-pop .acr-c-model    { background: var(--color-violet-500, #bb84cc); }
 #agy-ctx-ring-pop .acr-c-user     { background: var(--color-green-500, #63984f); }
+
+.agy-ctx-ring-bar .acr-warn-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+  margin-left: -1px;
+}
+.agy-ctx-ring-bar .acr-warn-dot[data-kind="miss"] {
+  background: var(--color-amber-500, #e59400);
+}
+.agy-ctx-ring-bar .acr-warn-dot[data-kind="idle"] {
+  background: var(--color-sky-500, #0ea5e9);
+}
+
+#agy-ctx-ring-pop .acr-notice {
+  margin-top: 10px;
+  padding: 7px 9px;
+  border-radius: var(--radius-lg, 9px);
+  font-size: 11.5px;
+  line-height: 1.42;
+  font-weight: 400;
+  border: 1px solid transparent;
+}
+#agy-ctx-ring-pop .acr-notice[data-kind="miss"] {
+  color: var(--warning, #b45309);
+  background: color-mix(in srgb, var(--color-amber-500, #e59400) 11%, transparent);
+  border-color: color-mix(in srgb, var(--color-amber-500, #e59400) 26%, transparent);
+}
+#agy-ctx-ring-pop .acr-notice[data-kind="idle"] {
+  color: var(--color-sky-600, #0284c7);
+  background: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 10%, transparent);
+  border-color: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 24%, transparent);
+}
+#agy-ctx-ring-pop .acr-notice[data-kind="overflow"] {
+  color: var(--error, var(--color-red-500, #de5555));
+  background: color-mix(in srgb, var(--error, #de5555) 10%, transparent);
+  border-color: color-mix(in srgb, var(--error, #de5555) 24%, transparent);
+}
+
+#agy-ctx-ring-pop .acr-top-sec {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#agy-ctx-ring-pop .acr-subhead {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted-foreground, #71717a);
+  margin-bottom: 1px;
+}
+#agy-ctx-ring-pop .acr-top-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.14));
+  background: var(--muted, rgba(128, 128, 128, 0.05));
+  color: var(--foreground, #0a0a0c);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 350;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+#agy-ctx-ring-pop .acr-top-btn:hover {
+  background: var(--secondary, rgba(128, 128, 128, 0.12));
+  border-color: color-mix(in srgb, var(--foreground, currentColor) 22%, transparent);
+}
+#agy-ctx-ring-pop .acr-top-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+#agy-ctx-ring-pop .acr-top-idx {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--muted-foreground, #71717a);
+}
+#agy-ctx-ring-pop .acr-top-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground, #0a0a0c);
+}
+#agy-ctx-ring-pop .acr-top-tok {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary-foreground, var(--muted-foreground, #71717a));
+}
+
+#agy-ctx-ring-pop .acr-compact-btn {
+  margin-top: 11px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-lg, 9px);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--secondary, rgba(128, 128, 128, 0.08));
+  color: var(--foreground, #0a0a0c);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 450;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+#agy-ctx-ring-pop .acr-compact-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground, currentColor) 10%, transparent);
+  border-color: color-mix(in srgb, var(--foreground, currentColor) 26%, transparent);
+}
+#agy-ctx-ring-pop .acr-compact-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+#agy-ctx-ring-pop .acr-compact-btn[data-state="sent"] {
+  color: var(--success, var(--color-green-500, #58983f));
+  border-color: color-mix(in srgb, var(--success, #58983f) 32%, transparent);
+  background: color-mix(in srgb, var(--success, #58983f) 10%, transparent);
+}
+#agy-ctx-ring-pop .acr-compact-btn[data-state="error"] {
+  color: var(--error, var(--color-red-500, #de5555));
+  border-color: color-mix(in srgb, var(--error, #de5555) 32%, transparent);
+}
+#agy-ctx-ring-pop .acr-compact-ico {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  display: block;
+}
+
+@keyframes acr-jump-flash-kf {
+  0% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-blue-500, #3b82f6) 75%, transparent); }
+  75% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-blue-500, #3b82f6) 45%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.acr-jump-flash {
+  border-radius: 10px;
+  animation: acr-jump-flash-kf 1.6s ease-out;
+}
 `;
 
 export function buildInjectedScript() {
   return `(function () {
-  var VERSION = '1.2.12';
+  var VERSION = '1.3.0';
   if (window.__agyCtxRing && window.__agyCtxRing.version === VERSION) {
     return { status: 'already_mounted', version: VERSION };
   }
@@ -360,6 +512,12 @@ export function buildInjectedScript() {
     '<ellipse cx="8" cy="4" rx="4.75" ry="1.8" stroke="currentColor" stroke-width="1.3"/>' +
     '<path d="M3.25 4v3.8c0 .99 2.13 1.8 4.75 1.8s4.75-.81 4.75-1.8V4" stroke="currentColor" stroke-width="1.3"/>' +
     '<path d="M3.25 7.8v3.8c0 .99 2.13 1.8 4.75 1.8s4.75-.81 4.75-1.8V7.8" stroke="currentColor" stroke-width="1.3"/>' +
+  '</svg>';
+
+  var SVG_COMPACT = '<svg class="acr-compact-ico" viewBox="0 0 16 16" fill="none">' +
+    '<path d="M8 2.2v4.1m0 0L6 4.4m2 1.9l2-1.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M8 13.8V9.7m0 0L6 11.6m2-1.9l2 1.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M3 8h10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>' +
   '</svg>';
 
   function escHtml(s) {
@@ -430,6 +588,56 @@ export function buildInjectedScript() {
     return pct.toFixed(1) + '% · ' + fmtTokens(tokens);
   }
 
+  function fmtIdleZh(mins) {
+    var m = Math.max(1, Math.floor(Number(mins) || 0));
+    if (m < 60) return m + ' 分钟';
+    var h = Math.floor(m / 60);
+    var rem = m % 60;
+    return rem > 0 ? (h + ' 小时 ' + rem + ' 分钟') : (h + ' 小时');
+  }
+
+  function isPaneDomRunning(pane) {
+    if (!pane) return false;
+    var viewEl = (pane.footerEl && pane.footerEl.closest('[data-testid="conversation-view"]')) || null;
+    if (!viewEl) return false;
+    return Boolean(viewEl.querySelector('[data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="停止"]'));
+  }
+
+  function getCacheDiagnostics(data, pane) {
+    if (!data) return { kind: '', text: '', tip: '' };
+    var streak = Number(data.cacheMissStreak) || 0;
+    if (streak >= 2) {
+      var missTok = fmtTokens(Number(data.cacheMissTokens) || Number(data.usedTokens) || 0);
+      return {
+        kind: 'miss',
+        text: '⚠ 连续 ' + streak + ' 步未命中缓存（累计未缓存 ' + missTok + '），可能加速消耗额度，建议压缩或新开会话。',
+        tip: '连续 ' + streak + ' 步缓存未命中',
+      };
+    }
+    var running = Boolean(data.isRunning) || isPaneDomRunning(pane);
+    var used = Number(data.usedTokens) || 0;
+    var lastAt = Number(data.lastActivityMs) || 0;
+    if (!running && used >= 40000 && lastAt > 0) {
+      var mins = Math.floor((Date.now() - lastAt) / 60000);
+      if (mins >= 15) {
+        return {
+          kind: 'idle',
+          text: '❄ 已闲置 ' + fmtIdleZh(mins) + '，约 ' + fmtTokens(used) + ' 上下文缓存可能已过期；直接续聊将重算全量输入，建议先压缩。',
+          tip: '闲置 ' + fmtIdleZh(mins) + '，缓存可能已过期',
+        };
+      }
+    }
+    var pct = Number(data.usedPct) || 0;
+    if (pct >= 90) {
+      return {
+        kind: 'overflow',
+        text: '⚠ 上下文窗口已达 ' + Math.round(pct) + '%，随时可能触发截断，建议先压缩保留核心上下文。',
+        tip: '上下文接近上限 (' + Math.round(pct) + '%)',
+      };
+    }
+    return { kind: '', text: '', tip: '' };
+  }
+
   function renderSessionPop(data) {
     var tps = Number.isFinite(data.decodeTps) && data.decodeTps > 0
       ? Math.round(data.decodeTps) + ' tok/s'
@@ -487,7 +695,7 @@ export function buildInjectedScript() {
       subHtml;
   }
 
-  function renderContextPop(data) {
+  function renderContextPop(data, pane) {
     var pct = Number.isFinite(data.usedPct) ? Math.max(0, Math.min(100, data.usedPct)) : 0;
     var tier = data.tier || { id: 'ok', label: '正常' };
     var tierId = tier.id || (pct >= 85 ? 'crit' : pct >= 60 ? 'warn' : 'ok');
@@ -523,6 +731,48 @@ export function buildInjectedScript() {
       ? '<span class="acr-chip" title="本会话已触发上下文压缩">' + (data.compactedCount > 1 ? ('已压缩 ×' + data.compactedCount) : '已压缩') + '</span>'
       : '';
 
+    var diag = getCacheDiagnostics(data, pane);
+    var noticeHtml = diag.text
+      ? '<div class="acr-notice" data-kind="' + escHtml(diag.kind) + '">' + escHtml(diag.text) + '</div>'
+      : '';
+
+    var topList = Array.isArray(data.topConsumers) ? data.topConsumers.slice(0, 3) : [];
+    var topHtml = topList.length > 0
+      ? '<div class="acr-top-sec">' +
+          '<div class="acr-subhead">Top ' + topList.length + ' 高耗步（点击定位）</div>' +
+          topList.map(function (item) {
+            var sIdx = Number(item.stepIndex) || 0;
+            var tIdx = Number(item.turnIndex) || 0;
+            return '<button type="button" class="acr-top-btn" data-acr-jump-step="' + sIdx + '" data-acr-jump-turn="' + tIdx + '" title="' + escHtml('#' + sIdx + ' · ' + (item.label || '')) + '">' +
+              '<span class="acr-top-left">' +
+                '<span class="acr-top-idx">#' + sIdx + '</span>' +
+                '<span class="acr-top-lbl">' + escHtml(item.label || '步骤') + '</span>' +
+              '</span>' +
+              '<span class="acr-top-tok">' + fmtTokens(item.tokens) + '</span>' +
+            '</button>';
+          }).join('') +
+        '</div>'
+      : '';
+
+    var cid = (pane && pane.convId) || data.conversationId || '';
+    var act = cid ? state.actionByConv[cid] : null;
+    var actState = (act && act.status) || '';
+    var compactDisabled = !cid || actState === 'sending';
+    var compactLabel = actState === 'sending'
+      ? '正在发送 /compact…'
+      : actState === 'sent'
+        ? '已触发压缩 ✓'
+        : actState === 'error'
+          ? '发送失败，请重试'
+          : '立即压缩上下文 (/compact)';
+    var compactHtml = cid
+      ? '<button type="button" class="acr-compact-btn" data-acr-compact="1"' +
+          (actState ? (' data-state="' + escHtml(actState) + '"') : '') +
+          (compactDisabled ? ' disabled' : '') + '>' +
+          SVG_COMPACT + '<span>' + escHtml(compactLabel) + '</span>' +
+        '</button>'
+      : '';
+
     return '' +
       '<div class="acr-head">' +
         '<div class="acr-head-left">' +
@@ -550,15 +800,18 @@ export function buildInjectedScript() {
           '<div class="acr-kv"><span class="acr-k">窗口上限</span><span class="acr-v">' + fmtLimit(data.limitTokens) + '</span></div>' +
         '</div>' +
       '</div>' +
+      noticeHtml +
       '<div class="acr-drawer">' +
         '<div class="acr-seg-bar">' + segsHtml + '</div>' +
         '<div class="acr-bd-list">' + bdRowsHtml + '</div>' +
       '</div>' +
+      topHtml +
       '<div class="acr-divider"></div>' +
       '<div class="acr-rows">' +
         '<div class="acr-kv"><span class="acr-k">采样模型</span><span class="acr-v" title="' + escHtml(data.model) + '">' + escHtml(data.model || '—') + '</span></div>' +
         '<div class="acr-kv"><span class="acr-k">本次缓存</span><span class="acr-v">' + fmtCache(data.lastCachePct, data.lastCacheTokens, data.lastCacheColdStart, data.lastCacheColdReason) + '</span></div>' +
-      '</div>';
+      '</div>' +
+      compactHtml;
   }
 
   var STYLE_ID = 'agy-ctx-ring-style';
@@ -614,6 +867,11 @@ export function buildInjectedScript() {
     lastCachePct: null,
     lastCacheColdStart: false,
     lastCacheColdReason: '',
+    cacheMissStreak: 0,
+    cacheMissTokens: 0,
+    lastActivityMs: 0,
+    isRunning: false,
+    topConsumers: [],
     cumCacheTokens: 0,
     cumCachePct: null,
     requestCount: 0,
@@ -641,11 +899,222 @@ export function buildInjectedScript() {
     resizeObserver: null,
     mountQueued: false,
     lastNotifiedSig: '',
+    lastPopHtml: '',
+    actionSeq: 0,
+    pendingActions: Object.create(null),
+    actionByConv: Object.create(null),
   };
 
   function getActiveBtn() {
     return state.activePane && state.activePanel ? state.activePane.btns[state.activePanel] : null;
   }
+
+  function flashTargetEl(el) {
+    if (!el || !el.classList) return;
+    el.classList.remove('acr-jump-flash');
+    void el.offsetWidth;
+    el.classList.add('acr-jump-flash');
+    setTimeout(function () {
+      if (el && el.isConnected) el.classList.remove('acr-jump-flash');
+    }, 1700);
+  }
+
+  function jumpToStepInPane(pane, stepIndex, turnIndex) {
+    var viewEl = (pane && pane.footerEl && pane.footerEl.closest('[data-testid="conversation-view"]'))
+      || document.querySelector('[data-testid="conversation-view"]');
+    if (!viewEl) return false;
+
+    var target = null;
+    if (Number.isFinite(stepIndex) && stepIndex >= 0) {
+      target = viewEl.querySelector('[data-step-index="' + stepIndex + '"]');
+      if (!target) {
+        var stepEls = viewEl.querySelectorAll('[data-step-index]');
+        var bestLe = null;
+        var bestLeIdx = -1;
+        var bestGt = null;
+        var bestGtIdx = Infinity;
+        for (var i = 0; i < stepEls.length; i++) {
+          var idx = Number(stepEls[i].getAttribute('data-step-index'));
+          if (!Number.isFinite(idx)) continue;
+          if (idx <= stepIndex && idx > bestLeIdx) {
+            bestLeIdx = idx;
+            bestLe = stepEls[i];
+          } else if (idx > stepIndex && idx < bestGtIdx) {
+            bestGtIdx = idx;
+            bestGt = stepEls[i];
+          }
+        }
+        target = bestLe || bestGt;
+      }
+    }
+
+    if (!target && Number.isFinite(turnIndex) && turnIndex > 0) {
+      var navTurn =
+        viewEl.querySelector('[data-testid="conversation-navigator-turn"][data-turn-index="' + (turnIndex - 1) + '"]') ||
+        viewEl.querySelector('[data-testid="conversation-navigator-turn"][data-turn-index="' + turnIndex + '"]');
+      if (navTurn && typeof navTurn.click === 'function') {
+        navTurn.click();
+        return true;
+      }
+      var userSteps = viewEl.querySelectorAll('[data-testid="user-input-step"], [data-testid="user-message"]');
+      if (userSteps.length > 0) {
+        var pos = Math.max(0, Math.min(userSteps.length - 1, turnIndex - 1));
+        target = userSteps[pos];
+      }
+    }
+
+    if (target) {
+      try {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch (e) {
+        try { target.scrollIntoView(true); } catch (e2) {}
+      }
+      flashTargetEl(target);
+      return true;
+    }
+    return false;
+  }
+
+  function sendCompactViaDom(pane) {
+    var root = (pane && pane.footerEl && (pane.footerEl.closest('[data-testid="agent-input-box"]') || pane.footerEl.closest('[data-testid="chat-composer"]') || pane.footerEl.closest('[data-testid="conversation-view"]')))
+      || document.querySelector('[data-testid="agent-input-box"], [data-testid="chat-composer"]');
+    if (!root) return false;
+    var editor = root.querySelector('[data-lexical-editor], [contenteditable="true"], textarea');
+    if (!editor) return false;
+    try {
+      editor.focus();
+      if (editor.tagName === 'TEXTAREA') {
+        editor.value = '/compact';
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        var sel = window.getSelection();
+        if (sel) {
+          var range = document.createRange();
+          range.selectNodeContents(editor);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        var inserted = false;
+        try { inserted = document.execCommand('insertText', false, '/compact'); } catch (e) {}
+        if (!inserted || (editor.textContent || '').trim() !== '/compact') {
+          var dt = new DataTransfer();
+          dt.setData('text/plain', '/compact');
+          editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        }
+      }
+      setTimeout(function () {
+        try {
+          editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        } catch (e) {}
+      }, 60);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function setConvActionState(cid, status, clearAfterMs) {
+    if (!cid) return;
+    var prev = state.actionByConv[cid];
+    if (prev && prev.timer) clearTimeout(prev.timer);
+    var entry = { status: status, timer: null };
+    if (clearAfterMs > 0) {
+      entry.timer = setTimeout(function () {
+        if (state.actionByConv[cid] === entry) {
+          delete state.actionByConv[cid];
+          if (state.activePane && state.activePanel === 'context') {
+            renderPopover();
+            positionPopover();
+          }
+        }
+      }, clearAfterMs);
+    }
+    state.actionByConv[cid] = entry;
+    if (state.activePane && state.activePanel === 'context') {
+      renderPopover();
+      positionPopover();
+    }
+  }
+
+  function invokeHostAction(action, conversationId) {
+    return new Promise(function (resolve) {
+      if (typeof window.__agyCtxRingAction !== 'function') {
+        resolve({ ok: false, error: 'no_binding' });
+        return;
+      }
+      var reqId = 'act-' + (++state.actionSeq) + '-' + Date.now();
+      var timer = setTimeout(function () {
+        if (state.pendingActions[reqId]) {
+          delete state.pendingActions[reqId];
+          resolve({ ok: false, error: 'timeout' });
+        }
+      }, 6000);
+      state.pendingActions[reqId] = function (res) {
+        clearTimeout(timer);
+        delete state.pendingActions[reqId];
+        resolve(res || { ok: false });
+      };
+      try {
+        window.__agyCtxRingAction(JSON.stringify({
+          reqId: reqId,
+          action: action,
+          conversationId: conversationId,
+        }));
+      } catch (e) {
+        clearTimeout(timer);
+        delete state.pendingActions[reqId];
+        resolve({ ok: false, error: 'binding_throw' });
+      }
+    });
+  }
+
+  function triggerCompactForPane(pane) {
+    var cid = (pane && pane.convId) || (pane && pane.metrics && pane.metrics.conversationId) || '';
+    if (!cid) return;
+    var cur = state.actionByConv[cid];
+    if (cur && cur.status === 'sending') return;
+
+    setConvActionState(cid, 'sending', 0);
+    invokeHostAction('compact', cid).then(function (res) {
+      if (res && res.ok) {
+        setConvActionState(cid, 'sent', 2400);
+        notifyHost('compact:' + cid + ':' + Date.now());
+        return;
+      }
+      var fallbackOk = sendCompactViaDom(pane);
+      if (fallbackOk) {
+        setConvActionState(cid, 'sent', 2400);
+        notifyHost('compact:' + cid + ':' + Date.now());
+      } else {
+        setConvActionState(cid, 'error', 2600);
+      }
+    });
+  }
+
+  function onPopClick(e) {
+    var target = e.target;
+    if (!target || typeof target.closest !== 'function') return;
+    var jumpBtn = target.closest('[data-acr-jump-step]');
+    if (jumpBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      var stepIdx = Number(jumpBtn.getAttribute('data-acr-jump-step'));
+      var turnIdx = Number(jumpBtn.getAttribute('data-acr-jump-turn'));
+      var pane = state.activePane;
+      state.activePanel = null;
+      state.activePane = null;
+      syncPopoverVisibility();
+      jumpToStepInPane(pane, stepIdx, turnIdx);
+      return;
+    }
+    var compactBtn = target.closest('[data-acr-compact]');
+    if (compactBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerCompactForPane(state.activePane);
+    }
+  }
+  popEl.addEventListener('click', onPopClick);
 
   function positionPopover() {
     var btn = getActiveBtn();
@@ -674,12 +1143,17 @@ export function buildInjectedScript() {
 
   function renderPopover() {
     var data = (state.activePane && state.activePane.metrics) || EMPTY_METRICS;
+    var nextHtml = '';
     if (state.activePanel === 'session') {
-      popEl.innerHTML = renderSessionPop(data);
+      nextHtml = renderSessionPop(data);
     } else if (state.activePanel === 'tokens') {
-      popEl.innerHTML = renderTokensPop(data);
+      nextHtml = renderTokensPop(data);
     } else if (state.activePanel === 'context') {
-      popEl.innerHTML = renderContextPop(data);
+      nextHtml = renderContextPop(data, state.activePane);
+    }
+    if (nextHtml !== state.lastPopHtml) {
+      state.lastPopHtml = nextHtml;
+      popEl.innerHTML = nextHtml;
     }
   }
 
@@ -726,17 +1200,20 @@ export function buildInjectedScript() {
     // 3. Context circular ring button
     var pct = m && Number.isFinite(m.usedPct) ? Math.max(0, Math.min(100, m.usedPct)) : 0;
     var tierId = (m && m.tier && m.tier.id) || (pct >= 85 ? 'crit' : pct >= 60 ? 'warn' : 'ok');
+    var diag = getCacheDiagnostics(m, pane);
+    var dotKind = (diag.kind === 'miss' || diag.kind === 'idle') ? diag.kind : '';
     var r = 5.2;
     var circ = 2 * Math.PI * r;
     var active = (pct / 100) * circ;
     var pctTxt = m ? (Math.round(pct) + '%') : '0%';
 
-    var renderKey = sessionText + '\\n' + tokText + '\\n' + pctTxt + '\\n' + tierId + '\\n' + (active > 0 ? active.toFixed(2) : '0');
+    var renderKey = sessionText + '\\n' + tokText + '\\n' + pctTxt + '\\n' + tierId + '\\n' + dotKind + '\\n' + (active > 0 ? active.toFixed(2) : '0');
     if (renderKey === pane.lastBarRenderKey) return;
     pane.lastBarRenderKey = renderKey;
 
     pane.btns.session.innerHTML = SVG_GAUGE + '<span>' + sessionText + '</span>';
     pane.btns.tokens.innerHTML = SVG_DB + '<span>' + tokText + '</span>';
+    pane.btns.context.title = diag.tip || '上下文窗口';
     pane.btns.context.innerHTML =
       '<svg class="acr-ico" viewBox="0 0 16 16">' +
         '<g transform="rotate(-90 8 8)">' +
@@ -744,7 +1221,8 @@ export function buildInjectedScript() {
           (active > 0 ? '<circle class="acr-bar-arc" data-tier="' + escHtml(tierId) + '" cx="8" cy="8" r="' + r + '" fill="none" stroke-width="2" stroke-linecap="round" stroke-dasharray="' + active.toFixed(2) + ' ' + circ.toFixed(2) + '"/>' : '') +
         '</g>' +
       '</svg>' +
-      '<span>' + pctTxt + '</span>';
+      '<span>' + pctTxt + '</span>' +
+      (dotKind ? '<span class="acr-warn-dot" data-kind="' + escHtml(dotKind) + '"></span>' : '');
   }
 
   function isVisible(el) {
@@ -1127,6 +1605,11 @@ export function buildInjectedScript() {
       map[cid] = m;
       window.__agyCtxRing.updateMany(map);
     },
+    onActionResult: function (res) {
+      if (!res || typeof res !== 'object') return;
+      var cb = res.reqId ? state.pendingActions[res.reqId] : null;
+      if (typeof cb === 'function') cb(res);
+    },
     unmount: function () {
       try { state.observer && state.observer.disconnect(); } catch (e) {}
       try { state.resizeObserver && state.resizeObserver.disconnect(); } catch (e) {}
@@ -1136,6 +1619,12 @@ export function buildInjectedScript() {
       document.removeEventListener('click', onDocClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onResize);
+      popEl.removeEventListener('click', onPopClick);
+      for (var k in state.actionByConv) {
+        if (state.actionByConv[k] && state.actionByConv[k].timer) {
+          clearTimeout(state.actionByConv[k].timer);
+        }
+      }
 
       state.panes.forEach(function (pane) {
         if (pane.barEl) pane.barEl.remove();

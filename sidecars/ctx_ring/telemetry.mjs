@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const AGY_ROOT = join(homedir(), '.gemini', 'antigravity');
@@ -568,10 +568,142 @@ function formatNativeBreakdown(native, usedTokens) {
   };
 }
 
+const TOP_CONSUMER_MIN_TOKENS = 300;
+const TOP_CONSUMER_MAX_ITEMS = 3;
+const RUNNING_STATUS_RE = /(?:RUNNING|PENDING|GENERATING|IN_PROGRESS|STREAMING|QUEUED)$/i;
+
+export function estimateTokensCjk(str) {
+  if (typeof str !== 'string' || str.length === 0) return 0;
+  let cjk = 0;
+  let other = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (
+      (c >= 0x2e80 && c <= 0x9fff) ||
+      (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0x3040 && c <= 0x30ff) ||
+      (c >= 0xac00 && c <= 0xd7af)
+    ) {
+      cjk += 1;
+    } else {
+      other += 1;
+    }
+  }
+  return Math.max(1, Math.round(other / 4 + cjk * 1.2));
+}
+
+function cleanUserRequestSnippet(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  let s = raw;
+  const reqMatch = s.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+  if (reqMatch) {
+    s = reqMatch[1];
+  } else {
+    s = s
+      .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, ' ')
+      .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, ' ')
+      .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/gi, ' ');
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function summarizeConsumerLabel(prefix, detail = '') {
+  const d = String(detail || '').replace(/\s+/g, ' ').trim();
+  const cleanPrefix = String(prefix || '').trim();
+  if (!d) return cleanPrefix || '步骤';
+  const chars = Array.from(d);
+  const clipped = chars.length > 28 ? `${chars.slice(0, 27).join('')}…` : d;
+  if (!cleanPrefix || cleanPrefix.toLowerCase() === clipped.toLowerCase()) {
+    return clipped;
+  }
+  return `${cleanPrefix} · ${clipped}`;
+}
+
+function stripOuterQuotes(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  return s;
+}
+
+function extractToolCallLabel(tc) {
+  if (!tc || typeof tc !== 'object') return { prefix: '工具输出', detail: '' };
+  const name = String(tc.name || 'tool').trim();
+  const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+  const pathRaw =
+    args.Path ||
+    args.TargetFile ||
+    args.AbsolutePath ||
+    args.DirectoryPath ||
+    args.SearchPath ||
+    args.ScriptPath ||
+    '';
+  if (pathRaw) {
+    const cleanPath = stripOuterQuotes(pathRaw);
+    return { prefix: name, detail: basename(cleanPath) || cleanPath };
+  }
+  const summaryRaw =
+    args.toolSummary ||
+    args.Query ||
+    args.query ||
+    args.CommandLine ||
+    args.Description ||
+    args.focus ||
+    args.Role ||
+    '';
+  return { prefix: name, detail: stripOuterQuotes(summaryRaw) };
+}
+
+function inferGenericStepLabel(content) {
+  const text = String(content || '').trim();
+  const stripped = text.replace(/^Created At:[^\n]*\n?(?:Completed At:[^\n]*\n?)?/i, '').trim();
+  if (/^Showing lines\s+\d+/i.test(stripped)) {
+    return summarizeConsumerLabel('文件读取', stripped.split('\n')[0]);
+  }
+  if (/^Command exited with code/i.test(stripped)) {
+    return summarizeConsumerLabel('终端输出', stripped.split('\n').slice(0, 2).join(' '));
+  }
+  return summarizeConsumerLabel('工具输出', stripped.slice(0, 60));
+}
+
+function finalizeTopConsumers(rawItems, estimatedActiveTotal, usedTokens) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+  const scale =
+    usedTokens > 0 && estimatedActiveTotal > usedTokens && estimatedActiveTotal > 0
+      ? usedTokens / estimatedActiveTotal
+      : 1;
+  const out = [];
+  for (const it of rawItems) {
+    const tok = Math.round(it.rawTokens * scale);
+    if (tok < TOP_CONSUMER_MIN_TOKENS) continue;
+    out.push({
+      stepIndex: it.stepIndex,
+      turnIndex: it.turnIndex,
+      kind: it.kind,
+      label: it.label,
+      tokens: usedTokens > 0 ? Math.min(usedTokens, tok) : tok,
+    });
+  }
+  out.sort((a, b) => {
+    if (b.tokens !== a.tokens) return b.tokens - a.tokens;
+    return b.stepIndex - a.stepIndex;
+  });
+  return out.slice(0, TOP_CONSUMER_MAX_ITEMS);
+}
+
 export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, brainDir = BRAIN_DIR) {
   const empty = {
     compacted: false,
     items: buildBreakdownItems([usedTokens, 0, 0, 0, 0], usedTokens),
+    topConsumers: [],
+    lastStepAtMs: 0,
+    lastStepRunning: false,
+    lastStepIndex: -1,
   };
 
   if (!conversationId || !ID_RE.test(conversationId)) return empty;
@@ -591,11 +723,19 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
     let thinkingChars = 0;
     let userChars = 0;
     let compacted = false;
+    let turnIndex = 0;
+    let estimatedActiveTotal = 0;
+    let topConsumersRaw = [];
+    let pendingToolCalls = [];
+    let lastStepAtMs = 0;
+    let lastStepRunning = false;
+    let lastStepIndex = -1;
 
     try {
       const raw = readFileSync(logPath, 'utf8');
       const lines = raw.split('\n');
-      for (const ln of lines) {
+      for (let idx = 0; idx < lines.length; idx++) {
+        const ln = lines[idx];
         if (!ln) continue;
         let obj;
         try {
@@ -604,7 +744,17 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
           continue;
         }
         const t = obj.type;
-        const contentLen = typeof obj.content === 'string' ? obj.content.length : 0;
+        const stepIndex = Number.isFinite(Number(obj.step_index)) ? Number(obj.step_index) : idx;
+        if (stepIndex > lastStepIndex) lastStepIndex = stepIndex;
+        if (typeof obj.created_at === 'string' && obj.created_at) {
+          const ts = Date.parse(obj.created_at);
+          if (Number.isFinite(ts) && ts > lastStepAtMs) lastStepAtMs = ts;
+        }
+        lastStepRunning = typeof obj.status === 'string' && RUNNING_STATUS_RE.test(obj.status.trim());
+
+        const contentStr = typeof obj.content === 'string' ? obj.content : '';
+        const contentLen = contentStr.length;
+
         if (t === 'CHECKPOINT') {
           toolsChars = 0;
           replyChars = 0;
@@ -612,27 +762,121 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
           userChars = 0;
           injectedChars = contentLen;
           compacted = true;
+          estimatedActiveTotal = estimateTokensCjk(contentStr);
+          topConsumersRaw = [];
+          pendingToolCalls = [];
+          continue;
+        }
+        if (t === 'CONFIG') {
           continue;
         }
         if (t === 'USER_INPUT') {
+          turnIndex += 1;
           userChars += contentLen;
+          pendingToolCalls = [];
+          const cleanPrompt = cleanUserRequestSnippet(contentStr);
+          const tok = estimateTokensCjk(cleanPrompt || contentStr);
+          estimatedActiveTotal += tok;
+          if (tok >= TOP_CONSUMER_MIN_TOKENS) {
+            topConsumersRaw.push({
+              stepIndex,
+              turnIndex,
+              kind: 'user',
+              label: summarizeConsumerLabel('用户输入', cleanPrompt),
+              rawTokens: tok,
+            });
+          }
         } else if (t === 'PLANNER_RESPONSE') {
+          const thinkingStr = typeof obj.thinking === 'string' ? obj.thinking : '';
           replyChars += contentLen;
-          thinkingChars += typeof obj.thinking === 'string' ? obj.thinking.length : 0;
+          thinkingChars += thinkingStr.length;
+          const replyTok = estimateTokensCjk(contentStr);
+          const thinkTok = estimateTokensCjk(thinkingStr);
+          estimatedActiveTotal += replyTok + thinkTok;
+          if (thinkTok >= TOP_CONSUMER_MIN_TOKENS) {
+            topConsumersRaw.push({
+              stepIndex,
+              turnIndex: Math.max(1, turnIndex),
+              kind: 'thinking',
+              label: summarizeConsumerLabel('深度思考', thinkingStr),
+              rawTokens: thinkTok,
+            });
+          }
+          if (replyTok >= TOP_CONSUMER_MIN_TOKENS) {
+            topConsumersRaw.push({
+              stepIndex,
+              turnIndex: Math.max(1, turnIndex),
+              kind: 'model',
+              label: summarizeConsumerLabel('助手回复', contentStr),
+              rawTokens: replyTok,
+            });
+          }
+          pendingToolCalls = [];
           if (Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) {
-            try {
-              toolsChars += JSON.stringify(obj.tool_calls).length;
-            } catch {}
+            for (const tc of obj.tool_calls) {
+              let argsStr = '';
+              try {
+                argsStr = JSON.stringify(tc);
+                toolsChars += argsStr.length;
+              } catch {}
+              const argsTok = estimateTokensCjk(argsStr);
+              estimatedActiveTotal += argsTok;
+              pendingToolCalls.push({ tc, argsTok });
+            }
           }
         } else if (t === 'SYSTEM_MESSAGE' || t === 'ERROR_MESSAGE' || t === 'EPHEMERAL_MESSAGE') {
           injectedChars += contentLen;
+          const tok = estimateTokensCjk(contentStr);
+          estimatedActiveTotal += tok;
+          if (tok >= TOP_CONSUMER_MIN_TOKENS) {
+            const prefix = t === 'ERROR_MESSAGE' ? '错误输出' : '系统消息';
+            topConsumersRaw.push({
+              stepIndex,
+              turnIndex: Math.max(1, turnIndex),
+              kind: 'injected',
+              label: summarizeConsumerLabel(prefix, contentStr),
+              rawTokens: tok,
+            });
+          }
         } else {
           toolsChars += contentLen;
+          const paired = pendingToolCalls.length > 0 ? pendingToolCalls.shift() : null;
+          const tok = estimateTokensCjk(contentStr) + (paired ? paired.argsTok : 0);
+          estimatedActiveTotal += estimateTokensCjk(contentStr);
+          if (tok >= TOP_CONSUMER_MIN_TOKENS) {
+            let label;
+            if (paired) {
+              const info = extractToolCallLabel(paired.tc);
+              label = summarizeConsumerLabel(info.prefix, info.detail);
+            } else {
+              label = inferGenericStepLabel(contentStr);
+            }
+            topConsumersRaw.push({
+              stepIndex,
+              turnIndex: Math.max(1, turnIndex),
+              kind: 'tool',
+              label,
+              rawTokens: tok,
+            });
+          }
         }
       }
     } catch {}
 
-    parsed = { key: cacheKey, injectedChars, toolsChars, replyChars, thinkingChars, userChars, compacted };
+    parsed = {
+      key: cacheKey,
+      injectedChars,
+      toolsChars,
+      replyChars,
+      thinkingChars,
+      userChars,
+      compacted,
+      estimatedActiveTotal,
+      topConsumersRaw,
+      lastStepAtMs,
+      lastStepRunning,
+      lastStepIndex,
+    };
     transcriptCache.set(logPath, parsed);
     if (transcriptCache.size > 128) {
       const oldest = transcriptCache.keys().next().value;
@@ -640,8 +884,23 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
     }
   }
 
+  const suppressTopConsumers =
+    Boolean(hints.isPostCompactPending) &&
+    Number.isFinite(Number(hints.lastCheckpointIdx)) &&
+    parsed.lastStepIndex <= Number(hints.lastCheckpointIdx);
+  const topConsumers = suppressTopConsumers
+    ? []
+    : finalizeTopConsumers(parsed.topConsumersRaw, parsed.estimatedActiveTotal, usedTokens);
+
   if (usedTokens <= 0) {
-    return { ...empty, compacted: parsed.compacted };
+    return {
+      ...empty,
+      compacted: parsed.compacted,
+      topConsumers,
+      lastStepAtMs: parsed.lastStepAtMs,
+      lastStepRunning: parsed.lastStepRunning,
+      lastStepIndex: parsed.lastStepIndex,
+    };
   }
 
   const injectedEst = Math.round(parsed.injectedChars / CHARS_PER_TOKEN);
@@ -661,6 +920,10 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
   return {
     compacted: parsed.compacted,
     items: buildBreakdownItems(scaled, usedTokens),
+    topConsumers,
+    lastStepAtMs: parsed.lastStepAtMs,
+    lastStepRunning: parsed.lastStepRunning,
+    lastStepIndex: parsed.lastStepIndex,
   };
 }
 
@@ -719,6 +982,8 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let prevReqModel = '';
   let lastCacheColdStart = false;
   let lastCacheColdReason = '';
+  let cacheMissStreak = 0;
+  let cacheMissTokens = 0;
 
   let totalUncachedInput = 0;
   let totalCacheRead = 0;
@@ -771,6 +1036,8 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
       lastCpStart = cpStart;
       thinkingSinceCompaction = 0;
       latestCtx3Buf = null;
+      cacheMissStreak = 0;
+      cacheMissTokens = 0;
     }
     thinkingSinceCompaction += thinkingOut;
 
@@ -803,12 +1070,24 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
 
     if (input + cacheRead > 0) {
       if (cacheRead === 0 && requestCount > 0) {
+        const isModelSwitch = Boolean(prevReqModel && modelName && prevReqModel !== modelName);
         lastCacheColdStart = true;
-        lastCacheColdReason =
-          prevReqModel && modelName && prevReqModel !== modelName ? 'model_switch' : 'cold_start';
+        lastCacheColdReason = isModelSwitch ? 'model_switch' : 'cold_start';
+        if (isModelSwitch) {
+          // Single cold start right after switching models is expected; only warn if the next step also misses.
+          cacheMissStreak = 1;
+          cacheMissTokens = input;
+        } else {
+          cacheMissStreak += 1;
+          cacheMissTokens += input;
+        }
       } else {
         lastCacheColdStart = false;
         lastCacheColdReason = '';
+        if (cacheRead > 0) {
+          cacheMissStreak = 0;
+          cacheMissTokens = 0;
+        }
       }
       if (modelName) prevReqModel = modelName;
       latestInput = input;
@@ -854,9 +1133,29 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let checkpointSteps = 0;
   let lastCheckpointIdx = -1;
   let lastCheckpointSummaryChars = 0;
+  let latestStepTsSec = 0;
   const toolIntervals = [];
 
   for (const s of stepRows) {
+    let sm = null;
+    if (s.metadata) {
+      sm = readFields(s.metadata, STEP_TIME_WANT);
+      const tStart = decodeTimestamp(sm[1]);
+      const tEnd = decodeTimestamp(sm[8]) ?? decodeTimestamp(sm[32]);
+      const tsBest = tEnd ?? tStart;
+      if (tsBest !== null && tsBest > latestStepTsSec) {
+        latestStepTsSec = tsBest;
+      }
+      if (
+        s.step_type === STEP_TOOL_GENERIC &&
+        tStart !== null &&
+        tEnd !== null &&
+        tEnd >= tStart &&
+        tEnd - tStart < 3600
+      ) {
+        toolIntervals.push([tStart, tEnd]);
+      }
+    }
     if (s.step_type === STEP_USER_INPUT) {
       turns += 1;
     } else if (s.step_type === STEP_PLANNER_RESPONSE) {
@@ -876,14 +1175,6 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
       }
     } else if (s.step_type === STEP_TOOL_GENERIC) {
       toolSteps += 1;
-      if (s.metadata) {
-        const sm = readFields(s.metadata, STEP_TIME_WANT);
-        const tStart = decodeTimestamp(sm[1]);
-        const tEnd = decodeTimestamp(sm[8]) ?? decodeTimestamp(sm[32]);
-        if (tStart !== null && tEnd !== null && tEnd >= tStart && tEnd - tStart < 3600) {
-          toolIntervals.push([tStart, tEnd]);
-        }
-      }
     }
   }
   compactedCount = Math.max(compactedCount, checkpointSteps);
@@ -911,6 +1202,8 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
     latestCacheRead = 0;
     lastCacheColdStart = false;
     lastCacheColdReason = '';
+    cacheMissStreak = 0;
+    cacheMissTokens = 0;
     nativeBreakdown = {
       total: systemBase + summaryEst,
       systemTok: systemBase,
@@ -975,6 +1268,13 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
     compactedCount,
     lastCacheColdStart,
     lastCacheColdReason,
+    cacheMissStreak,
+    cacheMissTokens,
+    isPostCompactPending,
+    lastCheckpointIdx,
+    lastActivityMs: latestStepTsSec > 0
+      ? Math.round(latestStepTsSec * 1000)
+      : Math.round(Math.max(st.mtimeMs, walSt?.mtimeMs || 0)),
     calls,
   };
 
@@ -1059,20 +1359,25 @@ export function readConversationMetrics(
   const remainingTokens = Math.max(0, limitTokens - usedTokens);
   const usedPct = limitTokens > 0 ? Math.min(100, (usedTokens / limitTokens) * 100) : 0;
   const tier = classifyTier(usedPct);
+  const transcriptInfo = readTranscriptBreakdown(
+    resolvedId,
+    usedTokens,
+    {
+      initialHeaderTokens: raw?.lastSystemTokens || raw?.firstHeaderTokens,
+      thinkingSinceCompaction: raw?.thinkingSinceCompaction,
+      isPostCompactPending: raw?.isPostCompactPending,
+      lastCheckpointIdx: raw?.lastCheckpointIdx,
+    },
+    brainDir
+  );
   const breakdown =
     raw?.nativeBreakdown && usedTokens > 0
       ? formatNativeBreakdown(raw.nativeBreakdown, usedTokens)
-      : readTranscriptBreakdown(
-          resolvedId,
-          usedTokens,
-          {
-            initialHeaderTokens: raw?.lastSystemTokens || raw?.firstHeaderTokens,
-            thinkingSinceCompaction: raw?.thinkingSinceCompaction,
-          },
-          brainDir
-        );
+      : transcriptInfo;
   const compacted = Boolean((raw?.compactedCount || 0) > 0 || breakdown.compacted);
   const compactedCount = raw?.compactedCount || (breakdown.compacted ? 1 : 0);
+  const lastActivityMs = Math.max(raw?.lastActivityMs || 0, transcriptInfo.lastStepAtMs || 0);
+  const isRunning = Boolean(transcriptInfo.lastStepRunning);
 
   return {
     conversationId: resolvedId,
@@ -1107,6 +1412,11 @@ export function readConversationMetrics(
     lastCachePct: raw?.lastCachePct ?? null,
     lastCacheColdStart: Boolean(raw?.lastCacheColdStart),
     lastCacheColdReason: raw?.lastCacheColdReason || '',
+    cacheMissStreak: raw?.cacheMissStreak || 0,
+    cacheMissTokens: raw?.cacheMissTokens || 0,
+    lastActivityMs,
+    isRunning,
+    topConsumers: transcriptInfo.topConsumers || [],
     cumCacheTokens: totalCacheRead,
     cumCachePct,
     requestCount,
