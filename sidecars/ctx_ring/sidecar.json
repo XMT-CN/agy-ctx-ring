@@ -1,6 +1,7 @@
 {
   "command": "node",
   "args": [
+    "--no-warnings",
     "main.mjs"
   ],
   "restart_policy": "always",

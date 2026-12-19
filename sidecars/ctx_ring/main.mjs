@@ -20,7 +20,10 @@ const cdp = startCdpInjector({
   },
 });
 
+let shuttingDown = false;
 const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   try {
     await cdp.stop();
   } catch {}
@@ -29,3 +32,6 @@ const shutdown = async () => {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('SIGBREAK', shutdown);
+process.on('uncaughtException', () => {});
+process.on('unhandledRejection', () => {});

@@ -6,7 +6,7 @@
 
 **零侵入的 Antigravity 输入框底栏 HUD 与点击浮窗插件——实时展示会话统计、Token 用量与原生上下文 5 项精确构成。**
 
-[![Release](https://img.shields.io/badge/release-v1.3.1-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.4.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#工作原理与隐私说明)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#一键安装)
@@ -50,6 +50,11 @@
 - **新会话瞬时归零**：进入新会话（`/`）或 `.db` 尚未生成时立刻显示 `0 轮 0 步 · 0 tok · 0%`，不会串读上一条历史会话。
 - **高耗步骤 Top 3 直达、缓存双预警与一键 `/compact`**：自动分析上次压缩（`CHECKPOINT`）之后最占上下文的 Top 3 步骤（将工具输出与触发它的 `PLANNER_RESPONSE` 工具调用配对命名），点击即可平滑滚动并高亮闪烁定位；当检测到连续 `>= 2` 次缓存未命中或闲置 `>= 15 分钟` 且上下文较大时给出克制提醒；点击浮窗底部「压缩上下文 `/compact`」直接通过本地 `127.0.0.1` Language Server ConnectRPC（结构化 `slashCommand`，带 DOM 输入框回退）触发原生压缩。
 - **纯无头后台服务（`has_web_ui: false`）**：不在右上角或侧边栏产生多余 Tab，直接使用 Antigravity 内置 Node 24 运行时，零第三方 npm 依赖。
+- **Windows 11 深度兼容与自诊断**：
+  - 彻底绕过系统代理（Clash / v2rayN / `HTTP_PROXY`）——CDP 探测与 WebSocket 通信均走原生 `node:http` 回环直连（`127.0.0.1` / `[::1]`），杜绝 Win11 下 `localhost` IPv6 错配与代理拦截；
+  - 自动多路径扫描 Windows `DevToolsActivePort`（覆盖 `%APPDATA%`、`%LOCALAPPDATA%`、`User Data`、`Google\Antigravity`、Insiders 等变体并按最新修改时间选活，支持 `AGY_CTX_RING_CDP_PORT` / `AGY_CTX_RING_DEVTOOLS_PORT_FILE` 环境变量覆盖）；
+  - SQLite 只读连接内置 `busy_timeout`（防 Win11 NTFS WAL 并发锁表），Sidecar 运行状态实时落盘至 `plugin_data/agy-ctx-ring/status.json`（零敏感信息）；
+  - `install.ps1` 支持原位热覆盖（不删占用目录）、5 级精确查找真实 `Antigravity.exe`（避开 `antigravity.cmd` 黑框陷阱）、自动创建桌面与开始菜单快捷方式并检测后台残余实例；内置一键诊断与修复脚本 `doctor.ps1`。
 
 ---
 
@@ -61,11 +66,16 @@
 curl -fsSL https://raw.githubusercontent.com/XMT-CN/agy-ctx-ring/main/scripts/install.sh | bash
 ```
 
-### Windows (PowerShell)
+### Windows 11 (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/XMT-CN/agy-ctx-ring/main/scripts/install.ps1 | iex
 ```
+
+> 若 Antigravity 当前正以普通方式在后台运行，可安装后执行一键诊断与干净重启：
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\doctor.ps1" -Fix
+> ```
 
 ### 手动安装（`git clone`）
 
@@ -86,7 +96,7 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/install.sh
      ```bash
      antigravity --remote-debugging-port=0
      ```
-   - **Windows**：双击桌面生成的 `Antigravity (HUD)` 快捷方式。
+   - **Windows 11**：先确认任务栏托盘与任务管理器中**没有残余 `Antigravity.exe`**，再双击桌面或开始菜单中的 `Antigravity (HUD)` 快捷方式（或直接运行 `doctor.ps1 -Fix` 一键干净重启）。
 3. 打开 Antigravity 的 **Customizations → Plugins**，确认 **上下文胶囊 (`agy-ctx-ring`)** 处于开启状态。
 
 ---
@@ -102,7 +112,7 @@ flowchart LR
 ```
 
 - **100% 本地无侵入**：使用 `{ readOnly: true }` 打开本地会话 `.db`，仅在本地读取 `gen_metadata`、`steps` 与会话 transcript；仅在用户主动点击「压缩上下文」时向本地 `127.0.0.1` Language Server 发送原生 `/compact` 请求，**不修改任何数据库或 `config.json`，无任何外部联网或统计上报**。
-- **零外部依赖**：直接利用 Antigravity 自带 Node 24 的 `node:sqlite`、全局 `WebSocket` 与 `fetch`，无需安装任何依赖或编译原生模块。
+- **零外部依赖**：直接利用 Antigravity 自带 Node 24 的 `node:sqlite` 与 `node:http` 原生回环通信（不经过系统代理），无需安装任何依赖或编译原生模块。
 
 ---
 
@@ -129,8 +139,7 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/uninstall.sh
 **Windows (PowerShell)：**
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring" -ErrorAction SilentlyContinue
-Remove-Item -Force ([Environment]::GetFolderPath('Desktop') + '\Antigravity (HUD).lnk') -ErrorAction SilentlyContinue
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\uninstall.ps1"
 ```
 
 > 卸载不会触碰 `Antigravity.app` 或 `~/.gemini/config/config.json`。
@@ -156,7 +165,12 @@ Remove-Item -Force ([Environment]::GetFolderPath('Desktop') + '\Antigravity (HUD
 <details>
 <summary><strong>开启插件后输入框底栏没有显示数据条怎么办？</strong></summary>
 
-请检查是否**完全退出**了旧进程，并通过 `Antigravity (HUD)`（或带 `--remote-debugging-port=0` 参数）启动；普通方式启动时 Chromium 不会创建 `DevToolsActivePort`，注入通道无法连接。macOS 推荐直接把 `~/Applications/Antigravity (HUD).app` 拖到程序坞长期使用。
+请检查是否**完全退出**了旧进程，并通过 `Antigravity (HUD)`（或带 `--remote-debugging-port=0` 参数）启动；普通方式启动时 Chromium 不会创建 `DevToolsActivePort`，注入通道无法连接。
+- **macOS**：推荐直接把 `~/Applications/Antigravity (HUD).app` 拖到程序坞长期使用。
+- **Windows 11**：Windows 下关闭窗口后 `Antigravity.exe` 常残留在后台/系统托盘，此时双击 `Antigravity (HUD)` 会被单实例锁吞掉 `--remote-debugging-port=0`。请直接运行诊断脚本定位并一键修复：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\doctor.ps1" -Fix
+  ```
 
 </details>
 
@@ -181,8 +195,10 @@ agy-ctx-ring/
 │       └── ui_shared.mjs      # 原生风格三段底栏与点击浮窗 UI
 └── scripts/
     ├── install.sh             # macOS / Linux 一键安装与启动器脚本
-    ├── uninstall.sh           # 一键清理卸载脚本
-    └── install.ps1            # Windows PowerShell 安装与快捷方式脚本
+    ├── uninstall.sh           # macOS / Linux 一键清理卸载脚本
+    ├── install.ps1            # Windows 11 安装、5 级查找 Antigravity.exe 与快捷方式脚本
+    ├── doctor.ps1             # Windows 11 一键环境诊断与干净重启修复脚本
+    └── uninstall.ps1          # Windows 11 一键清理卸载脚本
 ```
 
 ## 开源协议

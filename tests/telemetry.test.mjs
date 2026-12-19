@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,14 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import vm from 'node:vm';
 
-import { computeMetricsSig } from '../sidecars/ctx_ring/cdp_injector.mjs';
+import {
+  computeMetricsSig,
+  getDevToolsPortCandidates,
+  isSupportedTargetUrl,
+  LoopbackWebSocket,
+  normalizeLoopbackWsUrl,
+  readActivePortFromFile,
+} from '../sidecars/ctx_ring/cdp_injector.mjs';
 import {
   clearDiscoveryCache,
   discoverLanguageServer,
@@ -753,7 +761,7 @@ test('v1.3.0: telemetry extracts Top 3 post-checkpoint consumers with tool label
 
 test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /compact', async () => {
   const script = buildInjectedScript();
-  assert.ok(script.includes("var VERSION = '1.3.1';"));
+  assert.ok(script.includes("var VERSION = '1.4.0';"));
   // Syntax check
   new vm.Script(script);
 
@@ -998,4 +1006,225 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-chip'));
   assert.ok(!popEl.innerHTML.includes('acr-notice'));
   assert.ok(!popEl.innerHTML.includes('data-acr-compact'));
+});
+
+test('v1.4.0: Windows 11 DevToolsActivePort discovery, BOM parsing, URL matcher & WS host normalization', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-win-cdp-'));
+  try {
+    const roaming = join(dir, 'AppData', 'Roaming');
+    const local = join(dir, 'AppData', 'Local');
+    mkdirSync(join(roaming, 'Antigravity - Insiders'), { recursive: true });
+    mkdirSync(join(local, 'Antigravity', 'User Data'), { recursive: true });
+
+    const candidates = getDevToolsPortCandidates({
+      platform: 'win32',
+      home: dir,
+      env: {
+        APPDATA: roaming,
+        LOCALAPPDATA: local,
+        AGY_CTX_RING_DEVTOOLS_PORT_FILE: join(dir, 'custom', 'DevToolsActivePort'),
+      },
+      scanDisk: true,
+    });
+    assert.ok(candidates[0].endsWith(join('custom', 'DevToolsActivePort')));
+    assert.ok(candidates.some((p) => p.includes(join('Roaming', 'Antigravity', 'DevToolsActivePort'))));
+    assert.ok(candidates.some((p) => p.includes(join('Local', 'Antigravity', 'User Data', 'DevToolsActivePort'))));
+    assert.ok(candidates.some((p) => p.includes(join('Antigravity - Insiders', 'DevToolsActivePort'))));
+    assert.ok(candidates.some((p) => p.includes(join('Google', 'Antigravity', 'DevToolsActivePort'))));
+
+    // UTF-8 BOM + CRLF DevToolsActivePort file
+    const bomPortFile = join(local, 'Antigravity', 'DevToolsActivePort');
+    writeFileSync(bomPortFile, '\uFEFF54321\r\n/devtools/browser/test-id\r\n', 'utf8');
+    assert.equal(readActivePortFromFile(bomPortFile), 54321);
+
+    // Target URL allowlist / denylist
+    assert.equal(isSupportedTargetUrl('http://127.0.0.1:41234/c/abc'), true);
+    assert.equal(isSupportedTargetUrl('https://[::1]:41234/'), true);
+    assert.equal(isSupportedTargetUrl('vscode-file://vscode-app/c:/antigravity/workbench.html'), true);
+    assert.equal(isSupportedTargetUrl('file:///C:/Users/demo/AppData/Local/Programs/Antigravity/index.html'), true);
+    assert.equal(isSupportedTargetUrl('data:text/html,<html></html>'), false);
+    assert.equal(isSupportedTargetUrl('devtools://devtools/bundled/inspector.html'), false);
+    assert.equal(isSupportedTargetUrl('chrome-extension://abcdef/popup.html'), false);
+    assert.equal(isSupportedTargetUrl('https://github.com/XMT-CN/agy-ctx-ring'), false);
+
+    // Normalize localhost -> 127.0.0.1 / [::1]
+    assert.equal(
+      normalizeLoopbackWsUrl('ws://localhost:9222/devtools/page/1', '127.0.0.1'),
+      'ws://127.0.0.1:9222/devtools/page/1'
+    );
+    assert.equal(
+      normalizeLoopbackWsUrl('ws://localhost:9222/devtools/page/1', '::1'),
+      'ws://[::1]:9222/devtools/page/1'
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.4.0: LoopbackWebSocket handles large payloads, fragmentation, ping/pong & rejects non-loopback', async () => {
+  assert.throws(() => new LoopbackWebSocket('ws://example.com:8080/ws'), /Refusing non-loopback/);
+
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const makeServerFrame = (opcode, buf, fin = true) => {
+    const len = buf.length;
+    let hdr;
+    if (len < 126) {
+      hdr = Buffer.from([(fin ? 0x80 : 0x00) | opcode, len]);
+    } else if (len < 65536) {
+      hdr = Buffer.alloc(4);
+      hdr[0] = (fin ? 0x80 : 0x00) | opcode;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(len, 2);
+    } else {
+      hdr = Buffer.alloc(10);
+      hdr[0] = (fin ? 0x80 : 0x00) | opcode;
+      hdr[1] = 127;
+      hdr.writeBigUInt64BE(BigInt(len), 2);
+    }
+    return Buffer.concat([hdr, buf]);
+  };
+
+  let gotPong = false;
+  let serverReceivedBigLen = 0;
+
+  const server = http.createServer();
+  server.on('upgrade', (req, socket) => {
+    const key = req.headers['sec-websocket-key'];
+    const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+
+    // Send fragmented welcome + ping immediately
+    socket.write(makeServerFrame(0x1, Buffer.from('frag-'), false));
+    socket.write(makeServerFrame(0x0, Buffer.from('ok'), true));
+    socket.write(makeServerFrame(0x9, Buffer.from('hi'), true));
+
+    let rx = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      rx = Buffer.concat([rx, chunk]);
+      while (rx.length >= 2) {
+        const op = rx[0] & 0x0f;
+        const masked = (rx[1] & 0x80) !== 0;
+        let len = rx[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (rx.length < 4) return;
+          len = rx.readUInt16BE(2);
+          off = 4;
+        } else if (len === 127) {
+          if (rx.length < 10) return;
+          len = Number(rx.readBigUInt64BE(2));
+          off = 10;
+        }
+        const maskOff = off;
+        if (masked) off += 4;
+        if (rx.length < off + len) return;
+        const payload = Buffer.from(rx.subarray(off, off + len));
+        if (masked) {
+          const m = rx.subarray(maskOff, maskOff + 4);
+          for (let i = 0; i < payload.length; i++) payload[i] ^= m[i & 3];
+        }
+        rx = rx.subarray(off + len);
+        if (op === 0x0a && payload.toString('utf8') === 'hi') {
+          gotPong = true;
+        } else if (op === 0x1) {
+          serverReceivedBigLen = payload.length;
+          socket.write(makeServerFrame(0x1, Buffer.from(`echo:${payload.length}`), true));
+        } else if (op === 0x8) {
+          socket.end();
+        }
+      }
+    });
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  try {
+    const messages = [];
+    let resolveDone;
+    const donePromise = new Promise((r) => {
+      resolveDone = r;
+    });
+    const ws = new LoopbackWebSocket(`ws://127.0.0.1:${port}/devtools/page/test`, { timeoutMs: 2000 });
+    ws.addEventListener('message', (ev) => {
+      messages.push(ev.data);
+      if (messages.length === 2) resolveDone();
+    });
+    await new Promise((resolvePromise, rejectPromise) => {
+      ws.addEventListener('open', resolvePromise);
+      ws.addEventListener('error', rejectPromise);
+    });
+
+    const bigPayload = 'A'.repeat(70000);
+    ws.send(bigPayload);
+    await donePromise;
+
+    assert.equal(messages[0], 'frag-ok');
+    assert.equal(messages[1], 'echo:70000');
+    assert.equal(serverReceivedBigLen, 70000);
+    assert.equal(gotPong, true);
+    ws.close();
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('v1.4.0: Windows transcript CRLF & backslash paths + pure-ASCII PowerShell scripts', () => {
+  withTempConvDb(
+    [{ input: 4000, cacheRead: 20000, output: 300, m21: 'Gemini 4 Neon' }],
+    ({ convId, convDir, brainDir }) => {
+      const logsDir = join(brainDir, convId, '.system_generated', 'logs');
+      mkdirSync(logsDir, { recursive: true });
+      const lines = [
+        JSON.stringify({
+          step_index: 1,
+          type: 'USER_INPUT',
+          status: 'DONE',
+          created_at: '2026-12-19T02:00:00Z',
+          content: '<USER_REQUEST>Check Windows path</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-12-19T02:00:05Z',
+          content: 'ok',
+          tool_calls: [{ name: 'read_file', args: { Path: '"C:\\Users\\demo\\project\\win_handler.ts"' } }],
+        }),
+        JSON.stringify({
+          step_index: 3,
+          type: 'GENERIC',
+          status: 'DONE',
+          created_at: '2026-12-19T02:00:08Z',
+          content: 'export const win = true;\r\n'.repeat(400),
+        }),
+      ];
+      writeFileSync(join(logsDir, 'transcript_full.jsonl'), lines.join('\r\n') + '\r\n', 'utf8');
+
+      const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+      assert.equal(m.topConsumers.length, 1);
+      assert.ok(m.topConsumers[0].label.includes('read_file'));
+      assert.ok(m.topConsumers[0].label.includes('win_handler.ts'));
+      assert.ok(!m.topConsumers[0].label.includes('C:\\Users'));
+    }
+  );
+
+  // Ensure all PowerShell scripts are pure ASCII (prevents CP936/GBK encoding issues in Win11 PS 5.1)
+  for (const scriptName of ['install.ps1', 'doctor.ps1', 'uninstall.ps1']) {
+    const content = readFileSync(
+      new URL(`../scripts/${scriptName}`, import.meta.url),
+      'utf8'
+    );
+    assert.equal(
+      /[^\x00-\x7f]/.test(content),
+      false,
+      `${scriptName} must be pure ASCII for Windows PowerShell 5.1 compatibility`
+    );
+  }
 });

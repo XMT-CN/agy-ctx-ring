@@ -6,7 +6,7 @@
 
 **Zero-patch native composer HUD & click popovers for Antigravity — session stats, token usage, and native context breakdown.**
 
-[![Release](https://img.shields.io/badge/release-v1.3.1-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.4.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#architecture--privacy)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#quick-start)
@@ -50,6 +50,11 @@ Clicking any of the three segments opens a compact floating popover right above 
 - **Instant New-Chat Reset**: Resets cleanly to `0 轮 0 步 · 0 tok · 0%` on `/` or before a conversation `.db` exists (no stale data leaked from previous chats).
 - **High-Consumption Step Diagnostics & One-Click `/compact`**: Identifies the Top 3 post-checkpoint context consumers (pairing tool outputs with their triggering `PLANNER_RESPONSE` tool calls for crisp labels), jumps & flashes the exact step in the conversation on click, alerts on consecutive cache misses (`>= 2`) or idle cache expiry (`>= 15m`), and triggers native `/compact` directly from the popover via Antigravity's local `127.0.0.1` Language Server daemon (`SendUserCascadeMessage` structured `slashCommand`, with DOM composer fallback).
 - **Headless Sidecar (`has_web_ui: false`)**: Adds zero extra sidebar tabs or Auxiliary Pane clutter, and runs directly on Antigravity's bundled Node 24 runtime with zero npm dependencies.
+- **First-Class Windows 11 Compatibility & Diagnostics**:
+  - **Proxy-immune direct loopback CDP**: Uses raw `node:http` GET + RFC 6455 Upgrade straight to `127.0.0.1` / `[::1]` so Windows system proxies (Clash / v2rayN / `HTTP_PROXY`) and IPv6 `localhost` mismatches never block attachment;
+  - **Multi-path `DevToolsActivePort` discovery**: Scans `%APPDATA%`, `%LOCALAPPDATA%`, `User Data`, `Google\Antigravity`, and Insiders variants sorted by newest mtime (with `AGY_CTX_RING_CDP_PORT` / `AGY_CTX_RING_DEVTOOLS_PORT_FILE` env overrides and UTF-8 BOM handling);
+  - **NTFS WAL-safe SQLite & live status file**: Uses read-only `busy_timeout` to prevent transient Windows WAL locks and writes a secret-free runtime status file (`plugin_data/agy-ctx-ring/status.json`);
+  - **Hardened PowerShell toolchain**: Pure-ASCII `install.ps1` (safe in Windows PowerShell 5.1, in-place upgrade without removing locked sidecar dirs, 5-tier `Antigravity.exe` lookup avoiding `antigravity.cmd`, Desktop + Start Menu shortcuts, single-instance warning) plus `doctor.ps1` (`-Fix` clean relaunch) and `uninstall.ps1`.
 
 ---
 
@@ -61,11 +66,16 @@ Clicking any of the three segments opens a compact floating popover right above 
 curl -fsSL https://raw.githubusercontent.com/XMT-CN/agy-ctx-ring/main/scripts/install.sh | bash
 ```
 
-### Windows (PowerShell)
+### Windows 11 (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/XMT-CN/agy-ctx-ring/main/scripts/install.ps1 | iex
 ```
+
+> If Antigravity is already running without `--remote-debugging-port=0`, run the built-in diagnostic & clean relaunch helper:
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\doctor.ps1" -Fix
+> ```
 
 ### Manual Installation (`git clone`)
 
@@ -86,7 +96,7 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/install.sh
      ```bash
      antigravity --remote-debugging-port=0
      ```
-   - **Windows**: Double-click the `Antigravity (HUD)` shortcut created on your Desktop.
+   - **Windows 11**: Make sure no lingering `Antigravity.exe` stays in the system tray / Task Manager, then launch via the Desktop or Start Menu `Antigravity (HUD)` shortcut (or run `doctor.ps1 -Fix`).
 3. Verify **上下文胶囊 (`agy-ctx-ring`)** is enabled under **Customizations → Plugins**.
 
 ---
@@ -102,7 +112,7 @@ flowchart LR
 ```
 
 - **100% Local & Non-Invasive**: Opens conversation SQLite files with `{ readOnly: true }`, reads `gen_metadata`, `steps`, and local transcripts strictly locally, calls only the loopback `127.0.0.1` Antigravity Language Server on explicit user click (for `/compact`), makes **zero** outbound network requests, and never writes to Antigravity's database or `config.json`.
-- **Zero External Dependencies**: Uses Antigravity's built-in `node:sqlite`, global `WebSocket`, and `fetch` — nothing to compile or `npm install`.
+- **Zero External Dependencies**: Uses Antigravity's built-in `node:sqlite` and direct loopback `node:http` (bypassing system proxies) — nothing to compile or `npm install`.
 
 ---
 
@@ -129,8 +139,7 @@ bash ~/.gemini/config/plugins/agy-ctx-ring/scripts/uninstall.sh
 **Windows (PowerShell):**
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring" -ErrorAction SilentlyContinue
-Remove-Item -Force ([Environment]::GetFolderPath('Desktop') + '\Antigravity (HUD).lnk') -ErrorAction SilentlyContinue
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\uninstall.ps1"
 ```
 
 > Both uninstall paths leave `Antigravity.app` and `~/.gemini/config/config.json` untouched.
@@ -156,7 +165,11 @@ The plugin reads Antigravity's own per-conversation context ceiling field (`ctx[
 <details>
 <summary><strong>The HUD bar didn't appear after enabling the plugin — what should I check?</strong></summary>
 
-Make sure you fully quit any pre-existing Antigravity instance and launched via `Antigravity (HUD)` (with `--remote-debugging-port=0`). If launched normally without that flag, Chromium does not create `DevToolsActivePort` and runtime injection cannot attach.
+Make sure you fully quit any pre-existing Antigravity instance and launched via `Antigravity (HUD)` (with `--remote-debugging-port=0`). If launched normally without that flag, Chromium does not create `DevToolsActivePort` and runtime injection cannot attach. On Windows 11, lingering background/tray `Antigravity.exe` processes cause Electron's single-instance lock to ignore `--remote-debugging-port=0`; run the built-in doctor script to diagnose and cleanly relaunch:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.gemini\config\plugins\agy-ctx-ring\scripts\doctor.ps1" -Fix
+```
 
 </details>
 
@@ -181,8 +194,10 @@ agy-ctx-ring/
 │       └── ui_shared.mjs      # Native-themed 3-segment composer bar & click popovers
 └── scripts/
     ├── install.sh             # macOS / Linux installer + launcher setup
-    ├── uninstall.sh           # Clean uninstaller
-    └── install.ps1            # Windows PowerShell installer + Desktop shortcut
+    ├── uninstall.sh           # macOS / Linux clean uninstaller
+    ├── install.ps1            # Windows 11 installer + 5-tier Antigravity.exe discovery + shortcuts
+    ├── doctor.ps1             # Windows 11 diagnostics & clean -Fix relauncher
+    └── uninstall.ps1          # Windows 11 clean uninstaller
 ```
 
 ## License

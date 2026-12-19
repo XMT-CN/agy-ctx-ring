@@ -61,10 +61,17 @@ export function getDaemonDiscoveryDirs(explicitDirs = null) {
     candidates.push(join(home, '.gemini', 'antigravity', 'daemon'));
     candidates.push(join(home, '.gemini', 'antigravity-cli', 'daemon'));
   }
+  if (process.platform === 'win32') {
+    const appData = (process.env.APPDATA || '').trim() || (home ? join(home, 'AppData', 'Roaming') : '');
+    const localAppData = (process.env.LOCALAPPDATA || '').trim() || (home ? join(home, 'AppData', 'Local') : '');
+    if (appData) candidates.push(join(appData, 'Antigravity', 'daemon'));
+    if (localAppData) candidates.push(join(localAppData, 'Antigravity', 'daemon'));
+  }
   const seen = new Set();
   const out = [];
   for (const dir of candidates) {
-    const key = resolve(dir);
+    const resolved = resolve(dir);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     if (!seen.has(key)) {
       seen.add(key);
       out.push(dir);

@@ -10,13 +10,30 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const AGY_ROOT = join(homedir(), '.gemini', 'antigravity');
+function resolveAgyRoot() {
+  const envDir = (process.env.ANTIGRAVITY_APP_DATA_DIR || '').trim();
+  if (envDir) return resolve(envDir);
+  return join(homedir(), '.gemini', 'antigravity');
+}
+
+const AGY_ROOT = resolveAgyRoot();
 const CONVERSATIONS_DIR = join(AGY_ROOT, 'conversations');
 const BRAIN_DIR = join(AGY_ROOT, 'brain');
 const SUMMARIES_DB = join(AGY_ROOT, 'conversation_summaries.db');
+
+function openReadOnlyDb(dbPath) {
+  try {
+    return new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+  } catch (err) {
+    if (err?.code === 'ERR_INVALID_ARG_VALUE' || err?.code === 'ERR_INVALID_ARG_TYPE') {
+      return new DatabaseSync(dbPath, { readOnly: true });
+    }
+    throw err;
+  }
+}
 
 export const ID_RE = /^[0-9a-f-]{8,}$/i;
 const DEFAULT_LIMIT = 512000;
@@ -319,7 +336,7 @@ function readChildrenGraphCached() {
   const childrenByParent = new Map();
   let db;
   try {
-    db = new DatabaseSync(SUMMARIES_DB, { readOnly: true });
+    db = openReadOnlyDb(SUMMARIES_DB);
     try {
       const rows = db
         .prepare(
@@ -388,7 +405,7 @@ export function listRecentConversations(limit = 10) {
   if (!existsSync(SUMMARIES_DB)) return [];
   let db;
   try {
-    db = new DatabaseSync(SUMMARIES_DB, { readOnly: true });
+    db = openReadOnlyDb(SUMMARIES_DB);
     const rows = db
       .prepare(
         `SELECT conversation_id, title, last_modified_time
@@ -645,7 +662,8 @@ function extractToolCallLabel(tc) {
     '';
   if (pathRaw) {
     const cleanPath = stripOuterQuotes(pathRaw);
-    return { prefix: name, detail: basename(cleanPath) || cleanPath };
+    const parts = cleanPath.split(/[\\/]/).filter(Boolean);
+    return { prefix: name, detail: parts.length > 0 ? parts[parts.length - 1] : cleanPath };
   }
   const summaryRaw =
     args.toolSummary ||
@@ -733,7 +751,7 @@ export function readTranscriptBreakdown(conversationId, usedTokens, hints = {}, 
 
     try {
       const raw = readFileSync(logPath, 'utf8');
-      const lines = raw.split('\n');
+      const lines = raw.split(/\r?\n/);
       for (let idx = 0; idx < lines.length; idx++) {
         const ln = lines[idx];
         if (!ln) continue;
@@ -941,7 +959,7 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let gmRows = [];
   let stepRows = [];
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = openReadOnlyDb(dbPath);
     const tables = new Set(
       db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name)
     );
