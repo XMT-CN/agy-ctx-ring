@@ -45,7 +45,9 @@ const STEP_CHECKPOINT = 23;
 const STEP_TOOL_GENERIC = 132;
 
 const TOP_WANT = new Set([1]);
-const META_WANT = new Set([4, 9, 11, 12, 19, 21]);
+const META_WANT = new Set([4, 9, 11, 12, 19, 20, 21]);
+const META_REPEAT = new Set([20]);
+const KV_WANT = new Set([1, 2]);
 const USAGE_WANT = new Set([2, 3, 5, 9, 10]);
 const CTX_PARENT_WANT = new Set([1, 10]);
 const CTX_WANT = new Set([1, 3, 4]);
@@ -53,6 +55,29 @@ const DUR_WANT = new Set([1, 2]);
 const STEP_TIME_WANT = new Set([1, 8, 32]);
 const CP_TOP_WANT = new Set([30]);
 const CP_BODY_WANT = new Set([5]);
+
+export const CACHE_IDLE_THRESHOLDS = Object.freeze({
+  claude: 5,
+  gpt: 10,
+  gemini: 30,
+  default: 30,
+});
+
+export const CACHE_WARN_GATES = Object.freeze({
+  minUsedPct: 35,
+  minUsedTokens: 150000,
+});
+
+export function getCacheIdlePolicy(model) {
+  const s = String(model || '').trim().toLowerCase();
+  if (s.includes('claude')) {
+    return { family: 'claude', label: 'Claude', idleMin: CACHE_IDLE_THRESHOLDS.claude };
+  }
+  if (s.includes('gpt') || s.includes('chatgpt') || /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/.test(s)) {
+    return { family: 'gpt', label: 'GPT', idleMin: CACHE_IDLE_THRESHOLDS.gpt };
+  }
+  return { family: 'gemini', label: 'Gemini', idleMin: CACHE_IDLE_THRESHOLDS.gemini };
+}
 
 export const DECODE_TPS_GATES = Object.freeze({
   minTps: 5,
@@ -80,7 +105,7 @@ const summaryGraphCache = { sig: '', childrenByParent: new Map() };
  * Fast wire-level protobuf field scanner that skips unneeded length-delimited blobs
  * (e.g. multi-megabyte prompt payloads) without allocating sub-buffers.
  */
-export function readFields(buf, wantSet = null) {
+export function readFields(buf, wantSet = null, repeatSet = null) {
   const out = Object.create(null);
   if (!buf || buf.length === 0) return out;
   let o = 0;
@@ -109,7 +134,14 @@ export function readFields(buf, wantSet = null) {
 
     if (wire === 0) {
       const v = readVarint();
-      if (!wantSet || wantSet.has(fn)) out[fn] = v;
+      if (!wantSet || wantSet.has(fn)) {
+        if (repeatSet && repeatSet.has(fn)) {
+          if (!Array.isArray(out[fn])) out[fn] = [];
+          out[fn].push(v);
+        } else {
+          out[fn] = v;
+        }
+      }
     } else if (wire === 1) {
       if (o + 8 > len) break;
       o += 8;
@@ -120,7 +152,13 @@ export function readFields(buf, wantSet = null) {
       const blen = readVarint();
       if (blen < 0 || o + blen > len) break;
       if (!wantSet || wantSet.has(fn)) {
-        out[fn] = buf.subarray(o, o + blen);
+        const sub = buf.subarray(o, o + blen);
+        if (repeatSet && repeatSet.has(fn)) {
+          if (!Array.isArray(out[fn])) out[fn] = [];
+          out[fn].push(sub);
+        } else {
+          out[fn] = sub;
+        }
       }
       o += blen;
     } else {
@@ -1002,6 +1040,7 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let lastCacheColdReason = '';
   let cacheMissStreak = 0;
   let cacheMissTokens = 0;
+  let lastLlmStepIdx = -1;
 
   let totalUncachedInput = 0;
   let totalCacheRead = 0;
@@ -1023,7 +1062,7 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   for (const r of gmRows) {
     const top = readFields(r.data, TOP_WANT);
     if (!top[1]) continue;
-    const m = readFields(top[1], META_WANT);
+    const m = readFields(top[1], META_WANT, META_REPEAT);
     const u = m[4] ? readFields(m[4], USAGE_WANT) : {};
     const c9 = m[9] ? readFields(m[9], CTX_PARENT_WANT) : {};
     const ctx = c9[10] ? readFields(c9[10], CTX_WANT) : {};
@@ -1111,6 +1150,18 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
       latestInput = input;
       latestCacheRead = cacheRead;
       requestCount += 1;
+      if (Array.isArray(m[20])) {
+        for (const kvBuf of m[20]) {
+          const kv = readFields(kvBuf, KV_WANT);
+          if (kv[1] && decodeUtf8(kv[1]) === 'last_step_index' && kv[2]) {
+            const parsedIdx = Number.parseInt(decodeUtf8(kv[2]), 10);
+            if (Number.isFinite(parsedIdx) && parsedIdx >= 0) {
+              lastLlmStepIdx = parsedIdx;
+            }
+            break;
+          }
+        }
+      }
     }
 
     if (ttft !== null && ttft > 0) {
@@ -1152,17 +1203,28 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   let lastCheckpointIdx = -1;
   let lastCheckpointSummaryChars = 0;
   let latestStepTsSec = 0;
+  let latestPlannerStepTsSec = 0;
+  const stepTsByIdx = new Map();
   const toolIntervals = [];
 
   for (const s of stepRows) {
+    const stepIdxNum = Number(s.idx);
     let sm = null;
     if (s.metadata) {
       sm = readFields(s.metadata, STEP_TIME_WANT);
       const tStart = decodeTimestamp(sm[1]);
       const tEnd = decodeTimestamp(sm[8]) ?? decodeTimestamp(sm[32]);
       const tsBest = tEnd ?? tStart;
-      if (tsBest !== null && tsBest > latestStepTsSec) {
-        latestStepTsSec = tsBest;
+      if (tsBest !== null) {
+        if (Number.isFinite(stepIdxNum)) {
+          stepTsByIdx.set(stepIdxNum, tsBest);
+        }
+        if (tsBest > latestStepTsSec) {
+          latestStepTsSec = tsBest;
+        }
+        if (s.step_type === STEP_PLANNER_RESPONSE && tsBest > latestPlannerStepTsSec) {
+          latestPlannerStepTsSec = tsBest;
+        }
       }
       if (
         s.step_type === STEP_TOOL_GENERIC &&
@@ -1254,6 +1316,18 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
   const cumCachePct = cumTotalIn > 0 ? (totalCacheRead / cumTotalIn) * 100 : null;
   const totalTokens = totalUncachedInput + totalCacheRead + totalOutput;
 
+  const llmStepTsSec =
+    lastLlmStepIdx >= 0
+      ? (stepTsByIdx.get(lastLlmStepIdx + 1) ?? stepTsByIdx.get(lastLlmStepIdx) ?? 0)
+      : 0;
+  const resolvedLlmTsSec = llmStepTsSec > 0 ? llmStepTsSec : latestPlannerStepTsSec;
+  const lastActivityMs =
+    latestStepTsSec > 0
+      ? Math.round(latestStepTsSec * 1000)
+      : Math.round(Math.max(st.mtimeMs, walSt?.mtimeMs || 0));
+  const lastLlmActivityMs =
+    resolvedLlmTsSec > 0 ? Math.round(resolvedLlmTsSec * 1000) : 0;
+
   const data = {
     usedTokens: latestUsedTokens,
     limitTokens: latestLimitTokens || DEFAULT_LIMIT,
@@ -1290,9 +1364,8 @@ function readDbRowsCached(conversationId, conversationsDir = CONVERSATIONS_DIR) 
     cacheMissTokens,
     isPostCompactPending,
     lastCheckpointIdx,
-    lastActivityMs: latestStepTsSec > 0
-      ? Math.round(latestStepTsSec * 1000)
-      : Math.round(Math.max(st.mtimeMs, walSt?.mtimeMs || 0)),
+    lastActivityMs,
+    lastLlmActivityMs,
     calls,
   };
 
@@ -1395,6 +1468,9 @@ export function readConversationMetrics(
   const compacted = Boolean((raw?.compactedCount || 0) > 0 || breakdown.compacted);
   const compactedCount = raw?.compactedCount || (breakdown.compacted ? 1 : 0);
   const lastActivityMs = Math.max(raw?.lastActivityMs || 0, transcriptInfo.lastStepAtMs || 0);
+  const lastLlmActivityMs = raw?.lastLlmActivityMs || lastActivityMs;
+  const isPostCompactPending = Boolean(raw?.isPostCompactPending);
+  const cachePolicy = getCacheIdlePolicy(raw?.model || '');
   const isRunning = Boolean(transcriptInfo.lastStepRunning);
 
   return {
@@ -1433,6 +1509,10 @@ export function readConversationMetrics(
     cacheMissStreak: raw?.cacheMissStreak || 0,
     cacheMissTokens: raw?.cacheMissTokens || 0,
     lastActivityMs,
+    lastLlmActivityMs,
+    isPostCompactPending,
+    cacheIdleThresholdMin: cachePolicy.idleMin,
+    cacheModelLabel: cachePolicy.label,
     isRunning,
     topConsumers: transcriptInfo.topConsumers || [],
     cumCacheTokens: totalCacheRead,

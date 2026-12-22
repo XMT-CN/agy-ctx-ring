@@ -20,9 +20,10 @@ import {
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { getCacheIdlePolicy } from './telemetry.mjs';
 import { buildInjectedScript } from './ui_shared.mjs';
 
-const PLUGIN_VERSION = '1.4.0';
+const PLUGIN_VERSION = '1.5.0';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const FALLBACK_DEBUG_PORTS = Object.freeze([9222]);
 
@@ -686,11 +687,14 @@ class CdpSession {
 }
 
 export function computeMetricsSig(metrics) {
+  const baseTs = Number(metrics.lastLlmActivityMs) || Number(metrics.lastActivityMs) || 0;
+  const thresholdMin =
+    Number(metrics.cacheIdleThresholdMin) || getCacheIdlePolicy(metrics.model).idleMin;
   const idleMins =
     !metrics.isRunning &&
-    (metrics.usedTokens || 0) >= 40000 &&
-    Number(metrics.lastActivityMs) > 0
-      ? Math.max(0, Math.floor((Date.now() - Number(metrics.lastActivityMs)) / 60000))
+    !metrics.isPostCompactPending &&
+    baseTs > 0
+      ? Math.max(0, Math.floor((Date.now() - baseTs) / 60000))
       : 0;
   return JSON.stringify({
     c: metrics.conversationId,
@@ -713,11 +717,12 @@ export function computeMetricsSig(metrics) {
     cc: metrics.cumCacheTokens,
     r: metrics.requestCount,
     cp: metrics.compactedCount || 0,
+    pcp: metrics.isPostCompactPending ? 1 : 0,
     cs: metrics.lastCacheColdReason || '',
     cms: metrics.cacheMissStreak || 0,
     cmt: metrics.cacheMissTokens || 0,
     run: metrics.isRunning ? 1 : 0,
-    idle: idleMins >= 15 ? idleMins : 0,
+    idle: idleMins >= thresholdMin ? idleMins : 0,
     tc: Array.isArray(metrics.topConsumers)
       ? metrics.topConsumers.map((x) => `${x.stepIndex}:${x.tokens}`)
       : [],

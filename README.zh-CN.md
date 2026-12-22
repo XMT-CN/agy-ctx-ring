@@ -6,7 +6,7 @@
 
 **零侵入的 Antigravity 输入框底栏 HUD 与点击浮窗插件——实时展示会话统计、Token 用量与原生上下文 5 项精确构成。**
 
-[![Release](https://img.shields.io/badge/release-v1.4.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.5.0-d97706?style=flat-square)](https://github.com/XMT-CN/agy-ctx-ring/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-16a34a?style=flat-square)](#工作原理与隐私说明)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-52525b?style=flat-square)](#一键安装)
@@ -32,8 +32,8 @@
 </p>
 
 - **会话统计**：轮次、步数、模型耗时、工具调用壁钟耗时（区间合并去重）、平均首字延迟（TTFT）、纯流式输出速度（`tok/s`，严格不含 TTFT，自动剔除 `<0.8s` 缓冲冲高与网络卡死离群噪点，切模型后自动区分「当前模型速度」与「全会话均速」）。
-- **Token 用量**：主会话 + 全部派生子代理 / Swarm Worker 的递归汇总总用量（自动对 Fork 克隆行去重）、全局缓存命中率、未缓存输入、缓存读取与输出明细（存在子代理时额外显示「主会话 / 子代理」拆分行）；当检测到连续缓存未命中（`>= 2` 步）或闲置过期风险（`>= 15m` 且上下文 `>= 40K`）时，底栏就地将 `· 缓存命中 XX%` 替换为极浅语义微胶囊（`连续2步未命中` / `缓存或已过期 22m`，不增宽底栏），并在浮窗内同步展示预警条与一键 `/compact` 按钮。
-- **上下文窗口**：进度圆环与占用分级（`正常` / `占用偏高` / `接近上限`）、压缩状态徽标（`已压缩`）、多开窄屏降级缓存预警短词（仅在中间 Token 段折叠时于圆环旁出现）、浮窗预警条、已用 / 剩余 / 窗口上限、本次缓存（含切模型冷启动提示）、直接解析自 Antigravity 原生 `gen_metadata` 的 **5 项构成明细**（系统提示与规则 · 子智能体与系统消息 · 工具调用与输出 · 模型思考与回复 · 用户输入）、**Top 3 高耗步骤点击直达高亮**，以及基于本地 Language Server ConnectRPC 的**一键原生 `/compact` 压缩**。
+- **Token 用量**：主会话 + 全部派生子代理 / Swarm Worker 的递归汇总总用量（自动对 Fork 克隆行去重）、全局缓存命中率（底栏始终保留 `1.5M tok · 缓存 88%`）、未缓存输入、缓存读取与输出明细（存在子代理时额外显示「主会话 / 子代理」拆分行）；仅在满足**高水位防噪门禁**（上下文 `>= 35%` 且 `>= 150K`，非运行中且非刚压缩）并触发**按模型真实缓存衰减拐点**（**Claude `>= 5m`**、**GPT / o3 / o4 `>= 10m`**、**Gemini / 默认 `>= 30m`**，基于 `gen_metadata` 的 `last_step_index` 精准 LLM 完成时间戳 `lastLlmActivityMs` 计时）或连续缓存未命中（`>= 2` 步）时，在底栏末尾追加无边框色点短标（`· ● 冷 35m` / `· ● 连失×3`）；若低水位闲置超时，底栏零打扰静默，仅在展开 Token 浮窗底部展示一行低饱和事实信息（`距上次请求`）。
+- **上下文窗口**：进度圆环与占用分级（`正常` / `占用偏高` / `接近上限`）、压缩状态徽标（`已压缩`）、多开窄屏降级 `5px` 语义微圆点（仅在中间 Token 段折叠时于圆环旁出现，零增宽）、**Quiet Precision 克制精致浮窗**（1px 细分隔线、4px 比例条、无边框悬停列表、2px 左竖线单行事实提示条、去除冗余灰框与 Emoji、`tabular-nums` 等宽对齐）、已用 / 剩余 / 窗口上限、本次缓存（含切模型冷启动提示）、直接解析自 Antigravity 原生 `gen_metadata` 的 **5 项构成明细**（系统提示与规则 · 子智能体与系统消息 · 工具调用与输出 · 模型思考与回复 · 用户输入）、**Top 3 高耗步骤点击直达高亮**，以及**唯一归口**于上下文浮窗底部的一键原生 `/compact` 压缩（基于本地 Language Server ConnectRPC）。
 
 ---
 
@@ -48,7 +48,7 @@
   - 结合 Chromium `window.navigation`（`currententrychange`）、`popstate` 与 `queueMicrotask` 监听，切换会话**同帧秒出**；
   - 通过 CDP `Runtime.addBinding` 反向唤醒 sidecar，切换后约 5–15 ms 即同步最新 SQLite 状态。
 - **新会话瞬时归零**：进入新会话（`/`）或 `.db` 尚未生成时立刻显示 `0 轮 0 步 · 0 tok · 0%`，不会串读上一条历史会话。
-- **高耗步骤 Top 3 直达、缓存双预警与一键 `/compact`**：自动分析上次压缩（`CHECKPOINT`）之后最占上下文的 Top 3 步骤（将工具输出与触发它的 `PLANNER_RESPONSE` 工具调用配对命名），点击即可平滑滚动并高亮闪烁定位；当检测到连续 `>= 2` 次缓存未命中或闲置 `>= 15 分钟` 且上下文较大时给出克制提醒；点击浮窗底部「压缩上下文 `/compact`」直接通过本地 `127.0.0.1` Language Server ConnectRPC（结构化 `slashCommand`，带 DOM 输入框回退）触发原生压缩。
+- **高耗步骤 Top 3 直达、按模型衰减拐点提醒与一键 `/compact`**：自动分析上次压缩（`CHECKPOINT`）之后最占上下文的 Top 3 步骤（将工具输出与触发它的 `PLANNER_RESPONSE` 工具调用配对命名），点击即可平滑滚动并高亮闪烁定位；当满足高水位门禁（`>= 35%` 且 `>= 150K`）并检测到连续 `>= 2` 次缓存未命中或达到对应模型真实衰减拐点（**Claude `5m` / GPT `10m` / Gemini `30m`**，精准扣除工具本地耗时）时给出无框克制提示；点击上下文浮窗底部「立即压缩上下文 `/compact`」直接通过本地 `127.0.0.1` Language Server ConnectRPC（结构化 `slashCommand`，带 DOM 输入框回退）触发原生压缩。
 - **纯无头后台服务（`has_web_ui: false`）**：不在右上角或侧边栏产生多余 Tab，直接使用 Antigravity 内置 Node 24 运行时，零第三方 npm 依赖。
 - **Windows 11 深度兼容与自诊断**：
   - 彻底绕过系统代理（Clash / v2rayN / `HTTP_PROXY`）——CDP 探测与 WebSocket 通信均走原生 `node:http` 回环直连（`127.0.0.1` / `[::1]`），杜绝 Win11 下 `localhost` IPv6 错配与代理拦截；

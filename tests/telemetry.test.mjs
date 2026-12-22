@@ -23,8 +23,11 @@ import {
   sendCompactCommand,
 } from '../sidecars/ctx_ring/ls_client.mjs';
 import {
+  CACHE_IDLE_THRESHOLDS,
+  CACHE_WARN_GATES,
   DECODE_TPS_GATES,
   estimateTokensCjk,
+  getCacheIdlePolicy,
   normalizeModelKey,
   readConversationMetrics,
 } from '../sidecars/ctx_ring/telemetry.mjs';
@@ -61,6 +64,13 @@ function encodeDuration(sec) {
   ]);
 }
 
+function encodeKvEntry(key, val) {
+  return Buffer.concat([
+    encodeBytesField(1, Buffer.from(String(key), 'utf8')),
+    encodeBytesField(2, Buffer.from(String(val), 'utf8')),
+  ]);
+}
+
 function encodeGenMetadata({
   input = 1000,
   cacheRead = 0,
@@ -69,20 +79,32 @@ function encodeGenMetadata({
   streamingSec = null,
   m19 = '',
   m21 = '',
+  kv = null,
 }) {
   const usage = Buffer.concat([
     encodeVarintField(2, input),
     encodeVarintField(3, output),
     encodeVarintField(5, cacheRead),
   ]);
+  const kvBufs = Array.isArray(kv)
+    ? kv.map(([k, v]) => encodeBytesField(20, encodeKvEntry(k, v)))
+    : [];
   const meta = Buffer.concat([
     encodeBytesField(4, usage),
     ttftSec !== null ? encodeBytesField(11, encodeDuration(ttftSec)) : Buffer.alloc(0),
     streamingSec !== null ? encodeBytesField(12, encodeDuration(streamingSec)) : Buffer.alloc(0),
     m19 ? encodeBytesField(19, Buffer.from(m19, 'utf8')) : Buffer.alloc(0),
+    ...kvBufs,
     m21 ? encodeBytesField(21, Buffer.from(m21, 'utf8')) : Buffer.alloc(0),
   ]);
   return encodeBytesField(1, meta);
+}
+
+function encodeStepMeta({ startSec = null, endSec = null }) {
+  return Buffer.concat([
+    startSec !== null ? encodeBytesField(1, encodeDuration(startSec)) : Buffer.alloc(0),
+    endSec !== null ? encodeBytesField(8, encodeDuration(endSec)) : Buffer.alloc(0),
+  ]);
 }
 
 function withTempConvDb(rows, fn) {
@@ -759,9 +781,9 @@ test('v1.3.0: telemetry extracts Top 3 post-checkpoint consumers with tool label
   );
 });
 
-test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /compact', async () => {
+test('v1.5.0: Context & Tokens Popover Quiet Precision, model-aware cache idle gates, jump & context-only /compact', async () => {
   const script = buildInjectedScript();
-  assert.ok(script.includes("var VERSION = '1.4.0';"));
+  assert.ok(script.includes("var VERSION = '1.5.0';"));
   // Syntax check
   new vm.Script(script);
 
@@ -904,7 +926,7 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   assert.ok(ctxBtn, 'context button mounted');
   ctxBtn.dispatch('click');
 
-  // 1. Miss streak + Top 3 consumers: in-place semantic pill on tokens bar + narrow fallback chip on context bar
+  // 1. Miss streak + Top 3 consumers: preserves cache-hit metric + frameless inline cue + 5px narrow dot
   api.update({
     conversationId: convId,
     totalTokens: 1500000,
@@ -918,38 +940,26 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
     cacheMissStreak: 3,
     cacheMissTokens: 96000,
     isRunning: false,
+    lastLlmActivityMs: Date.now(),
     lastActivityMs: Date.now(),
     topConsumers: [
       { stepIndex: 5, turnIndex: 1, kind: 'tool', label: 'read_file · context_breakdown.go', tokens: 7800 },
     ],
     breakdown: [],
   });
-  assert.ok(!ctxBtn.innerHTML.includes('acr-warn-dot'), 'no unexplained warn dot');
-  assert.ok(tokBtn.innerHTML.includes('acr-warn-pill'), 'tokens bar shows semantic pill');
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-pill'), 'no pill chrome on tokens bar');
+  assert.ok(tokBtn.innerHTML.includes('acr-warn-inline'), 'tokens bar shows frameless inline cue');
   assert.ok(tokBtn.innerHTML.includes('data-kind="miss"'));
-  assert.ok(tokBtn.innerHTML.includes('连续3步未命中'));
-  assert.ok(!tokBtn.innerHTML.includes('缓存命中 70%'), 'in-place replaces cache-hit suffix');
-  assert.ok(ctxBtn.innerHTML.includes('acr-ctx-warn-chip'), 'context bar carries narrow-pane fallback chip');
-  assert.ok(ctxBtn.innerHTML.includes('连失×3'));
+  assert.ok(tokBtn.innerHTML.includes('缓存 70%'), 'preserves cache-hit metric alongside warning');
+  assert.ok(tokBtn.innerHTML.includes('连失×3'));
+  assert.ok(ctxBtn.innerHTML.includes('acr-ctx-warn-dot'), 'context bar carries 5px narrow-pane dot');
+  assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-chip'), 'no narrow-pane text chip');
   assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
+  assert.ok(!popEl.innerHTML.includes('⚠'), 'no warning emoji in Quiet Precision notice');
   assert.ok(popEl.innerHTML.includes('read_file · context_breakdown.go'));
   assert.ok(popEl.innerHTML.includes('立即压缩上下文 (/compact)'));
 
-  // 2. Click delegated Top 3 jump button
-  const fakeJumpTarget = {
-    closest: (sel) =>
-      sel === '[data-acr-jump-step]'
-        ? { getAttribute: (k) => (k === 'data-acr-jump-step' ? '5' : '1') }
-        : null,
-  };
-  popEl.dispatch('click', { target: fakeJumpTarget });
-  assert.equal(scrolledStep, 5);
-
-  // 3. Open Tokens popover during warning -> shows notice + one-click /compact button and triggers RPC
-  tokBtn.dispatch('click');
-  assert.ok(popEl.innerHTML.includes('Token 用量'));
-  assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
-  assert.ok(popEl.innerHTML.includes('立即压缩上下文 (/compact)'));
+  // 2. Click one-click /compact inside Context popover -> triggers RPC
   const fakeCompactTarget = {
     closest: (sel) => (sel === '[data-acr-compact]' ? {} : null),
   };
@@ -960,30 +970,24 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
   assert.equal(actionCalls[0].conversationId, convId);
   assert.ok(popEl.innerHTML.includes('已触发压缩 ✓'));
 
-  // 4. Idle stale warning when cacheMissStreak = 0, used >= 40K, idle >= 25m
-  api.update({
-    conversationId: convId,
-    totalTokens: 820000,
-    cumCachePct: 82,
-    usedTokens: 65000,
-    remainingTokens: 447000,
-    limitTokens: 512000,
-    usedPct: 12.7,
-    tier: { id: 'ok', label: '正常' },
-    model: 'Gemini 4 Neon',
-    cacheMissStreak: 0,
-    cacheMissTokens: 0,
-    isRunning: false,
-    lastActivityMs: Date.now() - 25 * 60 * 1000,
-    topConsumers: [],
-    breakdown: [],
-  });
-  assert.ok(tokBtn.innerHTML.includes('data-kind="idle"'));
-  assert.ok(tokBtn.innerHTML.includes('缓存或已过期 25m'));
-  assert.ok(ctxBtn.innerHTML.includes('缓存过期 25m'));
-  assert.ok(popEl.innerHTML.includes('已闲置 25 分钟'));
+  // 3. Click delegated Top 3 jump button
+  const fakeJumpTarget = {
+    closest: (sel) =>
+      sel === '[data-acr-jump-step]'
+        ? { getAttribute: (k) => (k === 'data-acr-jump-step' ? '5' : '1') }
+        : null,
+  };
+  popEl.dispatch('click', { target: fakeJumpTarget });
+  assert.equal(scrolledStep, 5);
 
-  // 5. Normal state restores cache-hit text and hides warning/compact in Tokens popover
+  // 4. Open Tokens popover during warning -> shows notice but NEVER renders /compact button
+  tokBtn.dispatch('click');
+  assert.ok(popEl.innerHTML.includes('Token 用量'));
+  assert.ok(popEl.innerHTML.includes('连续 3 步未命中缓存'));
+  assert.ok(!popEl.innerHTML.includes('data-acr-compact'), 'Tokens popover must never contain /compact button');
+  assert.ok(!popEl.innerHTML.includes('立即压缩上下文'), 'Tokens popover must not render compact CTA');
+
+  // 5. Low-watermark idle (usedPct < 35% / usedTokens < 150K) after 35m -> bar silent, Tokens popover shows quiet muted row
   api.update({
     conversationId: convId,
     totalTokens: 820000,
@@ -997,14 +1001,148 @@ test('v1.3.0: Context Popover renders Top 3, cache warnings, jump & one-click /c
     cacheMissStreak: 0,
     cacheMissTokens: 0,
     isRunning: false,
-    lastActivityMs: Date.now(),
+    isPostCompactPending: false,
+    lastLlmActivityMs: Date.now() - 35 * 60 * 1000,
+    lastActivityMs: Date.now() - 35 * 60 * 1000,
     topConsumers: [],
     breakdown: [],
   });
-  assert.ok(tokBtn.innerHTML.includes('缓存命中 82%'));
-  assert.ok(!tokBtn.innerHTML.includes('acr-warn-pill'));
-  assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-chip'));
+  assert.ok(tokBtn.innerHTML.includes('缓存 82%'));
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-inline'), 'low watermark stays silent on bottom bar');
+  assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-dot'));
+  assert.ok(!popEl.innerHTML.includes('acr-notice'), 'low watermark shows no alert banner');
+  assert.ok(popEl.innerHTML.includes('acr-kv-muted'), 'low watermark shows quiet idle row in Tokens popover');
+  assert.ok(popEl.innerHTML.includes('距上次请求'));
+  assert.ok(popEl.innerHTML.includes('35 分钟'));
+
+  // 6. High-watermark Gemini at 25m (<30m threshold) stays silent; at 35m triggers frameless inline cue + notice
+  api.update({
+    conversationId: convId,
+    totalTokens: 1820000,
+    cumCachePct: 88,
+    usedTokens: 210000,
+    remainingTokens: 302000,
+    limitTokens: 512000,
+    usedPct: 41.0,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 0,
+    isRunning: false,
+    lastLlmActivityMs: Date.now() - 25 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-inline'), 'Gemini at 25m must not warn before 30m');
+
+  api.update({
+    conversationId: convId,
+    totalTokens: 1820000,
+    cumCachePct: 88,
+    usedTokens: 210000,
+    remainingTokens: 302000,
+    limitTokens: 512000,
+    usedPct: 41.0,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 0,
+    isRunning: false,
+    lastLlmActivityMs: Date.now() - 35 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(tokBtn.innerHTML.includes('缓存 88%'), 'preserves cache hit during idle warning');
+  assert.ok(tokBtn.innerHTML.includes('data-kind="idle"'));
+  assert.ok(tokBtn.innerHTML.includes('冷 35m'));
+  assert.ok(ctxBtn.innerHTML.includes('acr-ctx-warn-dot'));
+  assert.ok(popEl.innerHTML.includes('已闲置 35 分钟（Gemini 拐点 30m）'));
+  assert.ok(!popEl.innerHTML.includes('❄'), 'no snowflake emoji in Quiet Precision notice');
+  assert.ok(!popEl.innerHTML.includes('data-acr-compact'), 'Tokens popover still has no /compact button');
+
+  // 7. Model-specific thresholds at high watermark: Claude triggers at 6m (5m), GPT triggers at 12m (10m)
+  api.update({
+    conversationId: convId,
+    totalTokens: 1820000,
+    cumCachePct: 91,
+    usedTokens: 200000,
+    remainingTokens: 312000,
+    limitTokens: 512000,
+    usedPct: 39.1,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Claude Opus 5.5 (High)',
+    cacheMissStreak: 0,
+    isRunning: false,
+    lastLlmActivityMs: Date.now() - 6 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(tokBtn.innerHTML.includes('冷 6m'));
+  assert.ok(popEl.innerHTML.includes('Claude 拐点 5m'));
+
+  api.update({
+    conversationId: convId,
+    totalTokens: 1820000,
+    cumCachePct: 86,
+    usedTokens: 200000,
+    remainingTokens: 312000,
+    limitTokens: 512000,
+    usedPct: 39.1,
+    tier: { id: 'ok', label: '正常' },
+    model: 'GPT-5.2',
+    cacheMissStreak: 0,
+    isRunning: false,
+    lastLlmActivityMs: Date.now() - 12 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(tokBtn.innerHTML.includes('冷 12m'));
+  assert.ok(popEl.innerHTML.includes('GPT 拐点 10m'));
+
+  // 8. Post-compact pending suppresses idle warning even at high idle duration
+  api.update({
+    conversationId: convId,
+    totalTokens: 1820000,
+    cumCachePct: 86,
+    usedTokens: 200000,
+    remainingTokens: 312000,
+    limitTokens: 512000,
+    usedPct: 39.1,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Claude Opus 5.5 (High)',
+    cacheMissStreak: 0,
+    isRunning: false,
+    isPostCompactPending: true,
+    lastLlmActivityMs: Date.now() - 40 * 60 * 1000,
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-inline'), 'post-compact pending suppresses idle warning');
   assert.ok(!popEl.innerHTML.includes('acr-notice'));
+  assert.ok(!popEl.innerHTML.includes('acr-kv-muted'));
+
+  // 9. Fresh normal state restores clean Tokens bar and hides warning/muted row
+  api.update({
+    conversationId: convId,
+    totalTokens: 820000,
+    cumCachePct: 82,
+    usedTokens: 65000,
+    remainingTokens: 447000,
+    limitTokens: 512000,
+    usedPct: 12.7,
+    tier: { id: 'ok', label: '正常' },
+    model: 'Gemini 4 Neon',
+    cacheMissStreak: 0,
+    cacheMissTokens: 0,
+    isRunning: false,
+    isPostCompactPending: false,
+    lastLlmActivityMs: Date.now(),
+    topConsumers: [],
+    breakdown: [],
+  });
+  assert.ok(tokBtn.innerHTML.includes('缓存 82%'));
+  assert.ok(!tokBtn.innerHTML.includes('acr-warn-inline'));
+  assert.ok(!ctxBtn.innerHTML.includes('acr-ctx-warn-dot'));
+  assert.ok(!popEl.innerHTML.includes('acr-notice'));
+  assert.ok(!popEl.innerHTML.includes('acr-kv-muted'));
   assert.ok(!popEl.innerHTML.includes('data-acr-compact'));
 });
 
@@ -1227,4 +1365,83 @@ test('v1.4.0: Windows transcript CRLF & backslash paths + pure-ASCII PowerShell 
       `${scriptName} must be pure ASCII for Windows PowerShell 5.1 compatibility`
     );
   }
+});
+
+test('v1.5.0: getCacheIdlePolicy, lastLlmActivityMs via repeated m[20] last_step_index, and model-aware computeMetricsSig', () => {
+  assert.deepEqual(CACHE_IDLE_THRESHOLDS, { claude: 5, gpt: 10, gemini: 30, default: 30 });
+  assert.deepEqual(CACHE_WARN_GATES, { minUsedPct: 35, minUsedTokens: 150000 });
+  assert.deepEqual(getCacheIdlePolicy('Claude Opus 5.5 (High)'), { family: 'claude', label: 'Claude', idleMin: 5 });
+  assert.deepEqual(getCacheIdlePolicy('claude-sonnet-4-6'), { family: 'claude', label: 'Claude', idleMin: 5 });
+  assert.deepEqual(getCacheIdlePolicy('GPT-5.2'), { family: 'gpt', label: 'GPT', idleMin: 10 });
+  assert.deepEqual(getCacheIdlePolicy('o3-pro'), { family: 'gpt', label: 'GPT', idleMin: 10 });
+  assert.deepEqual(getCacheIdlePolicy('Gemini 4 Neon (High)'), { family: 'gemini', label: 'Gemini', idleMin: 30 });
+  assert.deepEqual(getCacheIdlePolicy(''), { family: 'gemini', label: 'Gemini', idleMin: 30 });
+
+  // Verify repeated m[20] KV extraction maps last_step_index -> steps[idx + 1] end time,
+  // ignoring a much later local tool step timestamp.
+  const root = mkdtempSync(join(tmpdir(), 'acr-llm-ts-'));
+  const convDir = join(root, 'conversations');
+  const brainDir = join(root, 'brain');
+  mkdirSync(convDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+  const convId = '99999999-2222-3333-4444-555555555555';
+  const dbPath = join(convDir, `${convId}.db`);
+
+  const llmEndSec = 1797900000;
+  const laterToolSec = llmEndSec + 1800; // +30 minutes later local step
+
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)');
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)');
+  db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+    0,
+    encodeGenMetadata({
+      input: 4000,
+      cacheRead: 196000,
+      output: 300,
+      m19: 'claude-opus-5-5-high',
+      m21: 'Claude Opus 5.5 (High)',
+      kv: [
+        ['model_enum', 'MODEL_CLAUDE'],
+        ['last_step_index', '4'],
+        ['trajectory_id', 'traj-tail-should-not-overwrite'],
+      ],
+    })
+  );
+  const stStmt = db.prepare('INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)');
+  stStmt.run(4, 14, encodeStepMeta({ startSec: llmEndSec - 10, endSec: llmEndSec - 8 }));
+  stStmt.run(5, 15, encodeStepMeta({ startSec: llmEndSec - 7, endSec: llmEndSec }));
+  // Later aborted/unbilled planner step without gen_metadata + later local tool step
+  stStmt.run(6, 15, encodeStepMeta({ startSec: llmEndSec + 600, endSec: llmEndSec + 605 }));
+  stStmt.run(7, 132, encodeStepMeta({ startSec: laterToolSec - 2, endSec: laterToolSec }));
+  db.close();
+
+  try {
+    const m = readConversationMetrics(convId, { conversationsDir: convDir, brainDir });
+    assert.equal(m.lastLlmActivityMs, llmEndSec * 1000);
+    assert.equal(m.lastActivityMs, laterToolSec * 1000);
+    assert.equal(m.cacheIdleThresholdMin, 5);
+    assert.equal(m.cacheModelLabel, 'Claude');
+    assert.equal(m.isPostCompactPending, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  // computeMetricsSig uses model-specific threshold and respects isPostCompactPending
+  const now = Date.now();
+  const baseSigObj = {
+    conversationId: 'c1', usedTokens: 200000, limitTokens: 512000, model: 'Claude Opus 5.5',
+    turns: 3, steps: 8, modelTimeSec: 20, toolTimeSec: 4, decodeTps: 120, sessionDecodeTps: 120,
+    distinctModelCount: 1, totalTokens: 500000, lastCacheTokens: 180000, cumCacheTokens: 400000,
+    requestCount: 5, breakdown: [], isRunning: false, isPostCompactPending: false,
+    cacheIdleThresholdMin: 5,
+  };
+  const sigFresh = computeMetricsSig({ ...baseSigObj, lastLlmActivityMs: now - 2 * 60 * 1000 });
+  const sigClaude6m = computeMetricsSig({ ...baseSigObj, lastLlmActivityMs: now - 6 * 60 * 1000 });
+  const sigPostCompact = computeMetricsSig({ ...baseSigObj, isPostCompactPending: true, lastLlmActivityMs: now - 6 * 60 * 1000 });
+  const sigGemini6m = computeMetricsSig({ ...baseSigObj, model: 'Gemini 4 Neon', cacheIdleThresholdMin: 30, lastLlmActivityMs: now - 6 * 60 * 1000 });
+  const sigGemini2m = computeMetricsSig({ ...baseSigObj, model: 'Gemini 4 Neon', cacheIdleThresholdMin: 30, lastLlmActivityMs: now - 2 * 60 * 1000 });
+  assert.notEqual(sigFresh, sigClaude6m, 'Claude idle crossing 5m updates signature');
+  assert.notEqual(sigClaude6m, sigPostCompact, 'isPostCompactPending updates signature');
+  assert.equal(sigGemini2m, sigGemini6m, 'Gemini idle below 30m keeps signature stable');
 });

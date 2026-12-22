@@ -83,14 +83,14 @@ const BAR_AND_POP_CSS = `
   display: none;
   pointer-events: auto;
   box-sizing: border-box;
-  width: 296px;
+  width: 292px;
   max-width: calc(100vw - 20px);
   max-height: calc(100vh - 20px);
   overflow-y: auto;
   background: var(--onyx-raised, var(--card, var(--background, #ffffff)));
-  border: 1px solid var(--card-border, var(--border, rgba(128, 128, 128, 0.18)));
-  border-radius: var(--radius-2xl, 14px);
-  padding: 14px 16px;
+  border: 1px solid var(--card-border, var(--border, rgba(128, 128, 128, 0.16)));
+  border-radius: var(--radius-xl, 10px);
+  padding: 13px 15px;
   color: var(--foreground, #0a0a0c);
   font-family: inherit;
   font-weight: 350;
@@ -98,7 +98,7 @@ const BAR_AND_POP_CSS = `
   font-optical-sizing: inherit;
   letter-spacing: normal;
   font-variant-numeric: tabular-nums;
-  box-shadow: var(--shadow-lg, 0 10px 24px -4px rgba(0, 0, 0, 0.14)), 0 0 0 0.5px var(--card-border, transparent);
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.14), 0 0 0 0.5px var(--card-border, transparent);
   user-select: none;
 }
 #agy-ctx-ring-pop.is-visible {
@@ -171,27 +171,33 @@ const BAR_AND_POP_CSS = `
   text-overflow: ellipsis;
 }
 
+#agy-ctx-ring-pop .acr-kv-muted .acr-k,
+#agy-ctx-ring-pop .acr-kv-muted .acr-v {
+  color: var(--muted-foreground, #71717a);
+  font-weight: 350;
+}
+
 #agy-ctx-ring-pop .acr-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
-  border-radius: 9999px;
+  padding: 2px 7px;
+  border-radius: 6px;
   font-size: 11px;
-  font-weight: 400;
-  line-height: 1.2;
+  font-weight: 450;
+  line-height: 1.25;
   white-space: nowrap;
 }
 #agy-ctx-ring-pop .acr-badge[data-tier="ok"] {
-  color: var(--success, var(--color-green-500, #58983f));
-  background: color-mix(in srgb, var(--success, #58983f) 14%, transparent);
+  color: var(--success, #16803c);
+  background: color-mix(in srgb, var(--success, #16803c) 10%, transparent);
 }
 #agy-ctx-ring-pop .acr-badge[data-tier="warn"] {
   color: var(--warning, #b45309);
-  background: color-mix(in srgb, var(--color-amber-500, #e59400) 15%, transparent);
+  background: color-mix(in srgb, var(--color-amber-500, #d97706) 12%, transparent);
 }
 #agy-ctx-ring-pop .acr-badge[data-tier="crit"] {
-  color: var(--error, var(--color-red-500, #de5555));
-  background: color-mix(in srgb, var(--error, #de5555) 14%, transparent);
+  color: var(--error, #dc2626);
+  background: color-mix(in srgb, var(--error, #dc2626) 11%, transparent);
 }
 #agy-ctx-ring-pop .acr-main {
   display: flex;
@@ -260,15 +266,15 @@ const BAR_AND_POP_CSS = `
 #agy-ctx-ring-pop .acr-drawer {
   display: block;
   margin-top: 12px;
-  padding: 10px 11px;
-  border-radius: var(--radius-lg, 10px);
-  background: var(--muted, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.1));
+  padding: 11px 0 0;
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.14));
+  background: transparent;
+  border-radius: 0;
 }
 #agy-ctx-ring-pop .acr-seg-bar {
   display: flex;
   width: 100%;
-  height: 6px;
+  height: 4px;
   border-radius: 9999px;
   overflow: hidden;
   background: var(--secondary, rgba(128, 128, 128, 0.12));
@@ -301,8 +307,8 @@ const BAR_AND_POP_CSS = `
   min-width: 0;
 }
 #agy-ctx-ring-pop .acr-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex: none;
 }
@@ -319,117 +325,134 @@ const BAR_AND_POP_CSS = `
 #agy-ctx-ring-pop .acr-chip {
   display: inline-flex;
   align-items: center;
-  padding: 1.5px 6px;
-  border-radius: 9999px;
+  padding: 1px 6px;
+  border-radius: 5px;
   font-size: 10.5px;
   font-weight: 400;
   line-height: 1.25;
   color: var(--muted-foreground, #71717a);
-  background: var(--muted, rgba(128, 128, 128, 0.08));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.14));
+  background: transparent;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
   white-space: nowrap;
 }
-#agy-ctx-ring-pop .acr-c-system   { background: var(--color-blue-500, #4380b4); }
-#agy-ctx-ring-pop .acr-c-injected { background: var(--color-teal-500, #14b8a6); }
-#agy-ctx-ring-pop .acr-c-tools    { background: var(--color-orange-500, #e0712f); }
-#agy-ctx-ring-pop .acr-c-model    { background: var(--color-violet-500, #bb84cc); }
-#agy-ctx-ring-pop .acr-c-user     { background: var(--color-green-500, #63984f); }
+#agy-ctx-ring-pop .acr-c-system   { background: var(--color-blue-500, #3b6ce7); }
+#agy-ctx-ring-pop .acr-c-injected { background: var(--color-teal-500, #0d9488); }
+#agy-ctx-ring-pop .acr-c-tools    { background: var(--color-amber-500, #d97706); }
+#agy-ctx-ring-pop .acr-c-model    { background: var(--color-violet-500, #7c6ee6); }
+#agy-ctx-ring-pop .acr-c-user     { background: var(--color-green-500, #16803c); }
 
 .agy-ctx-ring-bar .acr-warn-sep {
-  opacity: 0.65;
-  margin: 0 -2px;
+  opacity: 0.55;
+  margin: 0 -1px;
 }
-.agy-ctx-ring-bar .acr-warn-pill {
+.agy-ctx-ring-bar .acr-warn-inline {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 9999px;
-  font-size: 11px;
+  gap: 4px;
+  font-size: 11.5px;
   font-weight: 450;
-  line-height: 15px;
+  line-height: 16px;
   letter-spacing: normal;
   white-space: nowrap;
-  border: 1px solid transparent;
 }
-.agy-ctx-ring-bar .acr-warn-pill[data-kind="miss"] {
+.agy-ctx-ring-bar .acr-warn-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+}
+.agy-ctx-ring-bar .acr-warn-inline[data-kind="miss"] {
   color: var(--warning, #b45309);
-  background: color-mix(in srgb, var(--color-amber-500, #e59400) 13%, transparent);
-  border-color: color-mix(in srgb, var(--color-amber-500, #e59400) 28%, transparent);
 }
-.agy-ctx-ring-bar .acr-warn-pill[data-kind="idle"] {
-  color: var(--color-sky-600, #0284c7);
-  background: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 12%, transparent);
-  border-color: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 26%, transparent);
+.agy-ctx-ring-bar .acr-warn-inline[data-kind="miss"] .acr-warn-dot {
+  background: var(--color-amber-500, #d97706);
 }
-.agy-ctx-ring-bar .acr-ctx-warn-chip {
+.agy-ctx-ring-bar .acr-warn-inline[data-kind="idle"] {
+  color: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 78%, var(--foreground, #0a0a0c));
+}
+.agy-ctx-ring-bar .acr-warn-inline[data-kind="idle"] .acr-warn-dot {
+  background: var(--color-sky-500, #0ea5e9);
+}
+.agy-ctx-ring-bar .acr-ctx-warn-dot {
   display: none;
-  align-items: center;
-  gap: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: none;
+  margin-left: 1px;
 }
-.agy-ctx-ring-bar[data-compact="md"] .acr-ctx-warn-chip,
-.agy-ctx-ring-bar[data-compact="sm"] .acr-ctx-warn-chip {
-  display: inline-flex;
+.agy-ctx-ring-bar .acr-ctx-warn-dot[data-kind="miss"] {
+  background: var(--color-amber-500, #d97706);
+}
+.agy-ctx-ring-bar .acr-ctx-warn-dot[data-kind="idle"] {
+  background: var(--color-sky-500, #0ea5e9);
+}
+.agy-ctx-ring-bar[data-compact="md"] .acr-ctx-warn-dot,
+.agy-ctx-ring-bar[data-compact="sm"] .acr-ctx-warn-dot {
+  display: inline-block;
 }
 
 #agy-ctx-ring-pop .acr-notice {
   margin-top: 10px;
-  padding: 7px 9px;
-  border-radius: var(--radius-lg, 9px);
+  padding: 2px 0 2px 9px;
+  border-left: 2px solid transparent;
+  background: transparent;
+  border-radius: 0;
   font-size: 11.5px;
-  line-height: 1.42;
+  line-height: 1.45;
   font-weight: 400;
-  border: 1px solid transparent;
+  color: var(--secondary-foreground, #3f3f46);
 }
 #agy-ctx-ring-pop .acr-notice[data-kind="miss"] {
+  border-left-color: var(--color-amber-500, #d97706);
   color: var(--warning, #b45309);
-  background: color-mix(in srgb, var(--color-amber-500, #e59400) 11%, transparent);
-  border-color: color-mix(in srgb, var(--color-amber-500, #e59400) 26%, transparent);
 }
 #agy-ctx-ring-pop .acr-notice[data-kind="idle"] {
-  color: var(--color-sky-600, #0284c7);
-  background: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 10%, transparent);
-  border-color: color-mix(in srgb, var(--color-sky-500, #0ea5e9) 24%, transparent);
+  border-left-color: var(--color-sky-500, #0ea5e9);
+  color: var(--secondary-foreground, #3f3f46);
 }
 #agy-ctx-ring-pop .acr-notice[data-kind="overflow"] {
-  color: var(--error, var(--color-red-500, #de5555));
-  background: color-mix(in srgb, var(--error, #de5555) 10%, transparent);
-  border-color: color-mix(in srgb, var(--error, #de5555) 24%, transparent);
+  border-left-color: var(--error, var(--color-red-500, #dc2626));
+  color: var(--error, var(--color-red-500, #dc2626));
 }
 
 #agy-ctx-ring-pop .acr-top-sec {
-  margin-top: 10px;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.14));
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 #agy-ctx-ring-pop .acr-subhead {
   font-size: 11px;
   font-weight: 400;
   color: var(--muted-foreground, #71717a);
-  margin-bottom: 1px;
+  margin-bottom: 3px;
 }
 #agy-ctx-ring-pop .acr-top-btn {
-  width: 100%;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.14));
-  background: var(--muted, rgba(128, 128, 128, 0.05));
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
   color: var(--foreground, #0a0a0c);
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 350;
-  line-height: 1.3;
+  line-height: 1.35;
   cursor: pointer;
   text-align: left;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease;
 }
 #agy-ctx-ring-pop .acr-top-btn:hover {
-  background: var(--secondary, rgba(128, 128, 128, 0.12));
-  border-color: color-mix(in srgb, var(--foreground, currentColor) 22%, transparent);
+  background: var(--secondary, rgba(128, 128, 128, 0.08));
 }
 #agy-ctx-ring-pop .acr-top-left {
   display: flex;
@@ -465,9 +488,9 @@ const BAR_AND_POP_CSS = `
   gap: 6px;
   height: 30px;
   padding: 0 10px;
-  border-radius: var(--radius-lg, 9px);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  background: var(--secondary, rgba(128, 128, 128, 0.08));
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  background: transparent;
   color: var(--foreground, #0a0a0c);
   font-family: inherit;
   font-size: 12px;
@@ -476,21 +499,21 @@ const BAR_AND_POP_CSS = `
   transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 #agy-ctx-ring-pop .acr-compact-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--foreground, currentColor) 10%, transparent);
+  background: var(--secondary, rgba(128, 128, 128, 0.08));
   border-color: color-mix(in srgb, var(--foreground, currentColor) 26%, transparent);
 }
 #agy-ctx-ring-pop .acr-compact-btn:disabled {
-  opacity: 0.65;
+  opacity: 0.6;
   cursor: default;
 }
 #agy-ctx-ring-pop .acr-compact-btn[data-state="sent"] {
-  color: var(--success, var(--color-green-500, #58983f));
-  border-color: color-mix(in srgb, var(--success, #58983f) 32%, transparent);
-  background: color-mix(in srgb, var(--success, #58983f) 10%, transparent);
+  color: var(--success, #16803c);
+  border-color: color-mix(in srgb, var(--success, #16803c) 32%, transparent);
+  background: color-mix(in srgb, var(--success, #16803c) 8%, transparent);
 }
 #agy-ctx-ring-pop .acr-compact-btn[data-state="error"] {
-  color: var(--error, var(--color-red-500, #de5555));
-  border-color: color-mix(in srgb, var(--error, #de5555) 32%, transparent);
+  color: var(--error, #dc2626);
+  border-color: color-mix(in srgb, var(--error, #dc2626) 32%, transparent);
 }
 #agy-ctx-ring-pop .acr-compact-ico {
   width: 13px;
@@ -512,7 +535,7 @@ const BAR_AND_POP_CSS = `
 
 export function buildInjectedScript() {
   return `(function () {
-  var VERSION = '1.4.0';
+  var VERSION = '1.5.0';
   if (window.__agyCtxRing && window.__agyCtxRing.version === VERSION) {
     return { status: 'already_mounted', version: VERSION };
   }
@@ -633,46 +656,87 @@ export function buildInjectedScript() {
     return Boolean(viewEl.querySelector('[data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="停止"]'));
   }
 
+  function resolveCacheIdlePolicy(data) {
+    var explicitMin = Number(data && data.cacheIdleThresholdMin);
+    var explicitLbl = data && typeof data.cacheModelLabel === 'string' ? data.cacheModelLabel.trim() : '';
+    if (Number.isFinite(explicitMin) && explicitMin > 0 && explicitLbl) {
+      return { idleMin: explicitMin, label: explicitLbl };
+    }
+    var m = String((data && data.model) || '').trim().toLowerCase();
+    if (m.indexOf('claude') !== -1) return { idleMin: 5, label: 'Claude' };
+    if (m.indexOf('gpt') !== -1 || m.indexOf('chatgpt') !== -1 || /(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])/.test(m)) {
+      return { idleMin: 10, label: 'GPT' };
+    }
+    return { idleMin: 30, label: 'Gemini' };
+  }
+
   function getCacheDiagnostics(data, pane) {
-    if (!data) return { kind: '', text: '', tip: '', pillText: '', compactText: '' };
+    var empty = {
+      kind: '',
+      showBarWarn: false,
+      idleMins: 0,
+      idlePassedThreshold: false,
+      thresholdMin: 30,
+      modelLabel: 'Gemini',
+      barTag: '',
+      tip: '',
+      text: '',
+    };
+    if (!data) return empty;
+
+    var policy = resolveCacheIdlePolicy(data);
+    var running = Boolean(data.isRunning) || isPaneDomRunning(pane);
+    var postCompact = Boolean(data.isPostCompactPending);
+    var used = Number(data.usedTokens) || 0;
+    var pct = Number(data.usedPct) || 0;
+    var baseTs = Number(data.lastLlmActivityMs) || Number(data.lastActivityMs) || 0;
+    var hasHistory = (Number(data.requestCount) || 0) > 0 || used > 0;
+    var idleMins = !running && !postCompact && hasHistory && baseTs > 0
+      ? Math.max(0, Math.floor((Date.now() - baseTs) / 60000))
+      : 0;
+    var idlePassedThreshold = idleMins >= policy.idleMin;
+
+    var base = {
+      kind: '',
+      showBarWarn: false,
+      idleMins: idleMins,
+      idlePassedThreshold: idlePassedThreshold,
+      thresholdMin: policy.idleMin,
+      modelLabel: policy.label,
+      barTag: '',
+      tip: '',
+      text: '',
+    };
+
     var streak = Number(data.cacheMissStreak) || 0;
     if (streak >= 2) {
-      var missTok = fmtTokens(Number(data.cacheMissTokens) || Number(data.usedTokens) || 0);
-      return {
-        kind: 'miss',
-        text: '⚠ 连续 ' + streak + ' 步未命中缓存（累计未缓存 ' + missTok + '），可能加速消耗额度，建议压缩或新开会话。',
-        tip: '连续 ' + streak + ' 步缓存未命中，点击查看详情或压缩',
-        pillText: '连续' + streak + '步未命中',
-        compactText: '连失×' + streak,
-      };
+      var missTok = fmtTokens(Number(data.cacheMissTokens) || used || 0);
+      base.kind = 'miss';
+      base.showBarWarn = true;
+      base.barTag = '连失×' + streak;
+      base.text = '连续 ' + streak + ' 步未命中缓存（累计未缓存 ' + missTok + '），建议压缩或新开会话';
+      base.tip = '连续 ' + streak + ' 步缓存未命中，点击查看详情';
+      return base;
     }
-    var running = Boolean(data.isRunning) || isPaneDomRunning(pane);
-    var used = Number(data.usedTokens) || 0;
-    var lastAt = Number(data.lastActivityMs) || 0;
-    if (!running && used >= 40000 && lastAt > 0) {
-      var mins = Math.floor((Date.now() - lastAt) / 60000);
-      if (mins >= 15) {
-        var shortDur = fmtIdleShort(mins);
-        return {
-          kind: 'idle',
-          text: '❄ 已闲置 ' + fmtIdleZh(mins) + '，约 ' + fmtTokens(used) + ' 上下文缓存可能已过期；直接续聊将重算全量输入，建议先压缩。',
-          tip: '闲置 ' + fmtIdleZh(mins) + '，缓存可能已过期，点击查看详情或压缩',
-          pillText: '缓存或已过期 ' + shortDur,
-          compactText: '缓存过期 ' + shortDur,
-        };
-      }
+
+    if (idlePassedThreshold && pct >= 35 && used >= 150000) {
+      var shortDur = fmtIdleShort(idleMins);
+      base.kind = 'idle';
+      base.showBarWarn = true;
+      base.barTag = '冷 ' + shortDur;
+      base.text = '已闲置 ' + fmtIdleZh(idleMins) + '（' + policy.label + ' 拐点 ' + policy.idleMin + 'm）· 缓存大概率已冷，续聊将重算 ~' + fmtTokens(used);
+      base.tip = '已闲置 ' + fmtIdleZh(idleMins) + '，缓存大概率已冷（' + policy.label + ' 拐点 ' + policy.idleMin + 'm）';
+      return base;
     }
-    var pct = Number(data.usedPct) || 0;
+
     if (pct >= 90) {
-      return {
-        kind: 'overflow',
-        text: '⚠ 上下文窗口已达 ' + Math.round(pct) + '%，随时可能触发截断，建议先压缩保留核心上下文。',
-        tip: '上下文接近上限 (' + Math.round(pct) + '%)',
-        pillText: '',
-        compactText: '',
-      };
+      base.kind = 'overflow';
+      base.text = '上下文已达 ' + Math.round(pct) + '%，接近窗口上限，建议先压缩保留核心摘要';
+      base.tip = '上下文接近上限 (' + Math.round(pct) + '%)';
+      return base;
     }
-    return { kind: '', text: '', tip: '', pillText: '', compactText: '' };
+
+    return base;
   }
 
   function renderCompactAction(data, pane) {
@@ -736,9 +800,11 @@ export function buildInjectedScript() {
       : '';
     var diag = getCacheDiagnostics(data, pane);
     var hasCacheWarn = (diag.kind === 'miss' || diag.kind === 'idle') && Boolean(diag.text);
+    var quietIdleRow = !hasCacheWarn && diag.idlePassedThreshold
+      ? '<div class="acr-kv acr-kv-muted"><span class="acr-k">距上次请求</span><span class="acr-v">' + escHtml(fmtIdleZh(diag.idleMins)) + '</span></div>'
+      : '';
     var warnHtml = hasCacheWarn
-      ? '<div class="acr-notice" data-kind="' + escHtml(diag.kind) + '">' + escHtml(diag.text) + '</div>' +
-        renderCompactAction(data, pane)
+      ? '<div class="acr-notice" data-kind="' + escHtml(diag.kind) + '">' + escHtml(diag.text) + '</div>'
       : '';
     return '' +
       '<div class="acr-head">' +
@@ -754,6 +820,7 @@ export function buildInjectedScript() {
         '<div class="acr-kv"><span class="acr-k">未缓存输入</span><span class="acr-v">' + fmtInt(data.totalUncachedInput) + ' tok</span></div>' +
         '<div class="acr-kv"><span class="acr-k">缓存读取</span><span class="acr-v">' + fmtInt(data.totalCacheRead) + ' tok</span></div>' +
         '<div class="acr-kv"><span class="acr-k">输出</span><span class="acr-v">' + fmtInt(data.totalOutput) + ' tok</span></div>' +
+        quietIdleRow +
       '</div>' +
       subHtml +
       warnHtml;
@@ -917,6 +984,10 @@ export function buildInjectedScript() {
     cacheMissStreak: 0,
     cacheMissTokens: 0,
     lastActivityMs: 0,
+    lastLlmActivityMs: 0,
+    isPostCompactPending: false,
+    cacheIdleThresholdMin: 30,
+    cacheModelLabel: 'Gemini',
     isRunning: false,
     topConsumers: [],
     cumCacheTokens: 0,
@@ -1238,32 +1309,30 @@ export function buildInjectedScript() {
       ? (fmtInt(m.turns) + ' 轮 ' + fmtInt(m.steps) + ' 步' + (hasTps ? (' · ' + Math.round(m.decodeTps) + ' tok/s') : ''))
       : '0 轮 0 步';
 
-    // 2. Tokens button (in-place semantic badge replacement on cache warnings)
+    // 2. Tokens button: always preserve cache-hit metric; append quiet frameless inline cue on warnings
     var diag = getCacheDiagnostics(m, pane);
-    var warnKind = (diag.kind === 'miss' || diag.kind === 'idle') ? diag.kind : '';
+    var warnKind = diag.showBarWarn ? diag.kind : '';
     var hasHit = Boolean(m && Number.isFinite(m.cumCachePct));
     var tokBase = m ? (fmtCompactTok(m.totalTokens) + ' tok') : '0 tok';
-    var tokInnerHtml = warnKind && diag.pillText
-      ? '<span>' + tokBase + '</span>' +
+    var tokHitText = m ? (tokBase + (hasHit ? (' · 缓存 ' + Math.round(m.cumCachePct) + '%') : '')) : '0 tok';
+    var tokInnerHtml = warnKind && diag.barTag
+      ? '<span>' + tokHitText + '</span>' +
         '<span class="acr-warn-sep">·</span>' +
-        '<span class="acr-warn-pill" data-kind="' + escHtml(warnKind) + '">' + escHtml(diag.pillText) + '</span>'
-      : '<span>' + (m ? (tokBase + (hasHit ? (' · 缓存命中 ' + Math.round(m.cumCachePct) + '%') : '')) : '0 tok') + '</span>';
+        '<span class="acr-warn-inline" data-kind="' + escHtml(warnKind) + '"><i class="acr-warn-dot"></i>' + escHtml(diag.barTag) + '</span>'
+      : '<span>' + tokHitText + '</span>';
 
-    // 3. Context circular ring button (narrow-pane fallback chip only when tokens segment is hidden)
+    // 3. Context circular ring button (narrow-pane 5px semantic dot only when tokens segment is hidden)
     var pct = m && Number.isFinite(m.usedPct) ? Math.max(0, Math.min(100, m.usedPct)) : 0;
     var tierId = (m && m.tier && m.tier.id) || (pct >= 85 ? 'crit' : pct >= 60 ? 'warn' : 'ok');
     var r = 5.2;
     var circ = 2 * Math.PI * r;
     var active = (pct / 100) * circ;
     var pctTxt = m ? (Math.round(pct) + '%') : '0%';
-    var ctxWarnHtml = warnKind && diag.compactText
-      ? '<span class="acr-ctx-warn-chip">' +
-          '<span class="acr-warn-sep">·</span>' +
-          '<span class="acr-warn-pill" data-kind="' + escHtml(warnKind) + '">' + escHtml(diag.compactText) + '</span>' +
-        '</span>'
+    var ctxWarnHtml = warnKind
+      ? '<span class="acr-ctx-warn-dot" data-kind="' + escHtml(warnKind) + '"></span>'
       : '';
 
-    var renderKey = sessionText + '\\n' + tokInnerHtml + '\\n' + pctTxt + '\\n' + tierId + '\\n' + warnKind + '\\n' + (diag.compactText || '') + '\\n' + (active > 0 ? active.toFixed(2) : '0');
+    var renderKey = sessionText + '\\n' + tokInnerHtml + '\\n' + pctTxt + '\\n' + tierId + '\\n' + warnKind + '\\n' + (diag.barTag || '') + '\\n' + (active > 0 ? active.toFixed(2) : '0');
     if (renderKey === pane.lastBarRenderKey) return;
     pane.lastBarRenderKey = renderKey;
 
