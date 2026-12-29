@@ -535,7 +535,7 @@ const BAR_AND_POP_CSS = `
 
 export function buildInjectedScript() {
   return `(function () {
-  var VERSION = '1.5.0';
+  var VERSION = '1.5.1';
   if (window.__agyCtxRing && window.__agyCtxRing.version === VERSION) {
     return { status: 'already_mounted', version: VERSION };
   }
@@ -744,14 +744,17 @@ export function buildInjectedScript() {
     if (!cid) return '';
     var act = state.actionByConv[cid] || null;
     var actState = (act && act.status) || '';
-    var compactDisabled = actState === 'sending';
+    var running = Boolean(data && data.isRunning) || isPaneDomRunning(pane);
+    var compactDisabled = actState === 'sending' || actState === 'sent' || running;
     var compactLabel = actState === 'sending'
       ? '正在发送 /compact…'
       : actState === 'sent'
         ? '已触发压缩 ✓'
-        : actState === 'error'
-          ? '发送失败，请重试'
-          : '立即压缩上下文 (/compact)';
+        : running
+          ? '运行中，稍后可压缩'
+          : actState === 'error'
+            ? '发送未确认，请检查或重试'
+            : '立即压缩上下文 (/compact)';
     return '<button type="button" class="acr-compact-btn" data-acr-compact="1"' +
       (actState ? (' data-state="' + escHtml(actState) + '"') : '') +
       (compactDisabled ? ' disabled' : '') + '>' +
@@ -1093,28 +1096,39 @@ export function buildInjectedScript() {
     return false;
   }
 
+  function readComposerText(editor) {
+    if (!editor) return '';
+    var raw = editor.tagName === 'TEXTAREA' ? (editor.value || '') : (editor.textContent || '');
+    return String(raw).replace(/[\\u200B-\\u200D\\uFEFF]/g, '').trim();
+  }
+
   function sendCompactViaDom(pane) {
+    if (isPaneDomRunning(pane) || (pane && pane.metrics && pane.metrics.isRunning)) {
+      return false;
+    }
     var root = (pane && pane.footerEl && (pane.footerEl.closest('[data-testid="agent-input-box"]') || pane.footerEl.closest('[data-testid="chat-composer"]') || pane.footerEl.closest('[data-testid="conversation-view"]')))
       || document.querySelector('[data-testid="agent-input-box"], [data-testid="chat-composer"]');
     if (!root) return false;
     var editor = root.querySelector('[data-lexical-editor], [contenteditable="true"], textarea');
     if (!editor) return false;
+    // Never overwrite user drafts or append onto an existing '/compact'.
+    if (readComposerText(editor).length > 0) return false;
     try {
       editor.focus();
       if (editor.tagName === 'TEXTAREA') {
         editor.value = '/compact';
         editor.dispatchEvent(new Event('input', { bubbles: true }));
       } else {
-        var sel = window.getSelection();
-        if (sel) {
-          var range = document.createRange();
-          range.selectNodeContents(editor);
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-        var inserted = false;
-        try { inserted = document.execCommand('insertText', false, '/compact'); } catch (e) {}
-        if (!inserted || (editor.textContent || '').trim() !== '/compact') {
+        // Strictly single-channel insert (never run execCommand + paste back-to-back on Lexical,
+        // because Lexical updates DOM asynchronously and double-inserts '/compact/compact').
+        var dispatched = false;
+        try {
+          if (typeof document.execCommand === 'function') {
+            document.execCommand('insertText', false, '/compact');
+            dispatched = true;
+          }
+        } catch (e) {}
+        if (!dispatched) {
           var dt = new DataTransfer();
           dt.setData('text/plain', '/compact');
           editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
@@ -1122,9 +1136,10 @@ export function buildInjectedScript() {
       }
       setTimeout(function () {
         try {
+          if (isPaneDomRunning(pane)) return;
           editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         } catch (e) {}
-      }, 60);
+      }, 80);
       return true;
     } catch (e) {
       return false;
@@ -1166,7 +1181,7 @@ export function buildInjectedScript() {
           delete state.pendingActions[reqId];
           resolve({ ok: false, error: 'timeout' });
         }
-      }, 6000);
+      }, 12000);
       state.pendingActions[reqId] = function (res) {
         clearTimeout(timer);
         delete state.pendingActions[reqId];
@@ -1186,26 +1201,50 @@ export function buildInjectedScript() {
     });
   }
 
+  function isSafeForDomCompactFallback(res) {
+    var err = String((res && res.error) || '');
+    return (
+      err === 'no_binding' ||
+      err === 'binding_throw' ||
+      err === 'language_server_not_found' ||
+      err.indexOf('rpc_connect_error:') === 0 ||
+      err === 'http_401' ||
+      err === 'http_403' ||
+      err === 'http_404'
+    );
+  }
+
   function triggerCompactForPane(pane) {
     var cid = (pane && pane.convId) || (pane && pane.metrics && pane.metrics.conversationId) || '';
     if (!cid) return;
+    if (isPaneDomRunning(pane) || (pane && pane.metrics && pane.metrics.isRunning)) return;
     var cur = state.actionByConv[cid];
-    if (cur && cur.status === 'sending') return;
+    if (cur && (cur.status === 'sending' || cur.status === 'sent')) return;
 
     setConvActionState(cid, 'sending', 0);
     invokeHostAction('compact', cid).then(function (res) {
       if (res && res.ok) {
-        setConvActionState(cid, 'sent', 2400);
+        setConvActionState(cid, 'sent', 8000);
         notifyHost('compact:' + cid + ':' + Date.now());
         return;
       }
-      var fallbackOk = sendCompactViaDom(pane);
-      if (fallbackOk) {
-        setConvActionState(cid, 'sent', 2400);
+      // If the conversation is already running (e.g. compact started while RPC was slow),
+      // treat as sent and NEVER inject a duplicate '/compact' via DOM.
+      if (isPaneDomRunning(pane) || (pane && pane.metrics && pane.metrics.isRunning)) {
+        setConvActionState(cid, 'sent', 8000);
         notifyHost('compact:' + cid + ':' + Date.now());
-      } else {
-        setConvActionState(cid, 'error', 2600);
+        return;
       }
+      // Only fall back to DOM composer when the RPC definitively never reached Language Server.
+      if (isSafeForDomCompactFallback(res)) {
+        var fallbackOk = sendCompactViaDom(pane);
+        if (fallbackOk) {
+          setConvActionState(cid, 'sent', 8000);
+          notifyHost('compact:' + cid + ':' + Date.now());
+          return;
+        }
+      }
+      setConvActionState(cid, 'error', 4000);
     });
   }
 

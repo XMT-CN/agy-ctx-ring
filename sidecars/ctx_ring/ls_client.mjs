@@ -216,7 +216,9 @@ function postLoopbackJson({ scheme, port, path, headers, body, timeoutMs }) {
       }
     );
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`LS RPC timeout (${timeoutMs}ms)`));
+      const err = new Error(`LS RPC timeout (${timeoutMs}ms)`);
+      err.code = 'RPC_TIMEOUT';
+      req.destroy(err);
     });
     req.on('error', (err) => rejectPromise(err));
     req.write(payloadBuf);
@@ -224,10 +226,28 @@ function postLoopbackJson({ scheme, port, path, headers, body, timeoutMs }) {
   });
 }
 
+function classifyRpcError(err) {
+  const msg = String(err?.message || '');
+  if (err?.code === 'RPC_TIMEOUT' || /timeout/i.test(msg)) {
+    return 'rpc_timeout';
+  }
+  const code = String(err?.code || '');
+  if (/^(ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|EADDRNOTAVAIL)$/.test(code)) {
+    return `rpc_connect_error:${code}`;
+  }
+  return msg || 'rpc_error';
+}
+
 export async function callLsRpc(
   method,
   payload = {},
-  { daemonDirs = null, timeoutMs = 4000, extraHeaders = {}, checkPid = isPidAlive } = {}
+  {
+    daemonDirs = null,
+    timeoutMs = 4000,
+    extraHeaders = {},
+    checkPid = isPidAlive,
+    retryOnError = true,
+  } = {}
 ) {
   let target = discoverLanguageServer({ daemonDirs, checkPid });
   if (!target) {
@@ -276,7 +296,14 @@ export async function callLsRpc(
       error: `http_${res.status}`,
     };
   } catch (err) {
+    const errCode = classifyRpcError(err);
     clearDiscoveryCache();
+    // Never retry non-idempotent mutations after timeout/ambiguous transport failure.
+    const canRetryAfterError =
+      retryOnError || (errCode.startsWith('rpc_connect_error:ECONNREFUSED'));
+    if (!canRetryAfterError) {
+      return { ok: false, status: 0, error: errCode };
+    }
     const refreshed = discoverLanguageServer({ daemonDirs, forceRefresh: true, checkPid });
     if (refreshed && (refreshed.port !== target.port || refreshed.scheme !== target.scheme)) {
       try {
@@ -292,10 +319,10 @@ export async function callLsRpc(
         }
         return { ok: false, status: res.status, error: `http_${res.status}` };
       } catch (err2) {
-        return { ok: false, status: 0, error: err2?.message || 'rpc_error' };
+        return { ok: false, status: 0, error: classifyRpcError(err2) };
       }
     }
-    return { ok: false, status: 0, error: err?.message || 'rpc_error' };
+    return { ok: false, status: 0, error: errCode };
   }
 }
 
@@ -350,7 +377,15 @@ export async function sendCompactCommand(conversationId, options = {}) {
     return { ok: false, via: 'rpc', error: 'invalid_conversation_id' };
   }
   const compactInfo = await resolveCompactSlashInfo(options);
-  const msgId = `acr-${randomUUID()}`;
+  const rawReqId =
+    typeof options.clientMessageId === 'string' && options.clientMessageId.trim()
+      ? options.clientMessageId.trim()
+      : typeof options.reqId === 'string' && options.reqId.trim()
+        ? options.reqId.trim()
+        : '';
+  const msgId = rawReqId
+    ? (rawReqId.startsWith('acr-') ? rawReqId : `acr-${rawReqId}`)
+    : `acr-${randomUUID()}`;
   const res = await callLsRpc(
     'SendUserCascadeMessage',
     {
@@ -367,7 +402,8 @@ export async function sendCompactCommand(conversationId, options = {}) {
     },
     {
       ...options,
-      timeoutMs: options.timeoutMs || 5000,
+      retryOnError: false,
+      timeoutMs: options.timeoutMs || 8000,
       extraHeaders: {
         'X-Client-Message-Id': msgId,
       },

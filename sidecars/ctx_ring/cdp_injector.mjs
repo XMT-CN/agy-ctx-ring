@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -23,9 +24,11 @@ import { dirname, join, resolve } from 'node:path';
 import { getCacheIdlePolicy } from './telemetry.mjs';
 import { buildInjectedScript } from './ui_shared.mjs';
 
-const PLUGIN_VERSION = '1.5.0';
+const PLUGIN_VERSION = '1.5.1';
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const FALLBACK_DEBUG_PORTS = Object.freeze([9222]);
+const COMPACT_DEDUP_WINDOW_MS = 10_000;
+const ACTION_REQ_TTL_MS = 60_000;
 
 function resolveAgyRoot(env = process.env, home = homedir()) {
   const envDir = String(env?.ANTIGRAVITY_APP_DATA_DIR || '').trim();
@@ -35,6 +38,151 @@ function resolveAgyRoot(env = process.env, home = homedir()) {
 
 function getDefaultStatusFile() {
   return join(resolveAgyRoot(), 'plugin_data', 'agy-ctx-ring', 'status.json');
+}
+
+export function getDefaultLockFile() {
+  return join(resolveAgyRoot(), 'plugin_data', 'agy-ctx-ring', 'sidecar.lock.json');
+}
+
+function isPidAliveDefault(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Cross-platform single-instance lock & orphan self-termination guard.
+ *
+ * When a newer sidecar starts, it claims `sidecar.lock.json` with a fresh
+ * `instanceId` and `pid`. Any older sidecar (including orphaned instances left
+ * behind when Antigravity restarts its language_server) detects takeover within
+ * `pollMs` and exits cleanly WITHOUT unmounting the newer instance's page UI.
+ */
+export function createSingleInstanceGuard({
+  lockFile = getDefaultLockFile(),
+  pid = process.pid,
+  ppid = process.ppid,
+  platform = process.platform,
+  pollMs = 2500,
+  getCurrentPpid = () => process.ppid,
+  checkPid = isPidAliveDefault,
+  onSuperseded = null,
+} = {}) {
+  const instanceId = `${pid}-${Date.now()}-${randomBytes(4).toString('hex')}`;
+  const initialPpid = Number(ppid) || 0;
+  let active = true;
+  let owner = true;
+  let timer = null;
+
+  const readLock = () => {
+    try {
+      if (!lockFile || !existsSync(lockFile)) return null;
+      const raw = JSON.parse(readFileSync(lockFile, 'utf8'));
+      return raw && typeof raw === 'object' ? raw : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const claimLock = () => {
+    if (!lockFile) return;
+    try {
+      mkdirSync(dirname(lockFile), { recursive: true });
+      writeFileSync(
+        lockFile,
+        JSON.stringify(
+          {
+            instanceId,
+            pid,
+            ppid: initialPpid,
+            version: PLUGIN_VERSION,
+            startedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {}
+  };
+
+  claimLock();
+
+  const check = () => {
+    if (!active) return { ok: false, reason: 'stopped' };
+
+    if (lockFile) {
+      const cur = readLock();
+      if (cur && cur.instanceId && cur.instanceId !== instanceId) {
+        const otherPid = Number(cur.pid) || 0;
+        if (otherPid > 0 && otherPid !== pid && checkPid(otherPid)) {
+          owner = false;
+          active = false;
+          if (timer) {
+            clearInterval(timer);
+            timer = null;
+          }
+          if (typeof onSuperseded === 'function') {
+            onSuperseded('superseded_by_newer_instance', cur);
+          }
+          return { ok: false, reason: 'superseded_by_newer_instance' };
+        }
+        // Stale lock from a dead process — reclaim it.
+        claimLock();
+      } else if (!cur) {
+        claimLock();
+      }
+    }
+
+    if (platform !== 'win32' && initialPpid > 1) {
+      const nowPpid = Number(getCurrentPpid()) || 0;
+      if (nowPpid === 1) {
+        active = false;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        if (typeof onSuperseded === 'function') {
+          onSuperseded('orphan_ppid_1', null);
+        }
+        return { ok: false, reason: 'orphan_ppid_1' };
+      }
+    }
+
+    return { ok: true, reason: '' };
+  };
+
+  if (pollMs > 0) {
+    timer = setInterval(check, pollMs);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  const release = () => {
+    active = false;
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (!lockFile) return;
+    try {
+      const cur = readLock();
+      if (cur && cur.instanceId === instanceId) {
+        unlinkSync(lockFile);
+      }
+    } catch {}
+  };
+
+  return {
+    instanceId,
+    isOwner: () => owner,
+    check,
+    release,
+  };
 }
 
 function scanAntigravitySubdirs(baseDir, { includeUserData = false } = {}) {
@@ -803,6 +951,8 @@ export function startCdpInjector({
 
   const entries = new Map();
   const followupTimers = new Set();
+  const handledReqIds = new Map();
+  const recentCompactByConv = new Map();
   let timer = null;
   let stopped = false;
   let busy = false;
@@ -860,12 +1010,54 @@ export function startCdpInjector({
     } catch {
       return;
     }
-    const reqId = typeof req?.reqId === 'string' ? req.reqId : '';
+    const reqId = typeof req?.reqId === 'string' ? req.reqId.trim() : '';
     const action = typeof req?.action === 'string' ? req.action : '';
     const conversationId = typeof req?.conversationId === 'string' ? req.conversationId.trim() : '';
 
+    const now = Date.now();
+    for (const [k, ts] of handledReqIds.entries()) {
+      if (now - ts > ACTION_REQ_TTL_MS) handledReqIds.delete(k);
+    }
+    for (const [k, rec] of recentCompactByConv.entries()) {
+      if (now - rec.at > COMPACT_DEDUP_WINDOW_MS) recentCompactByConv.delete(k);
+    }
+
+    if (reqId && handledReqIds.has(reqId)) {
+      return;
+    }
+    if (reqId) handledReqIds.set(reqId, now);
+
     let result = { ok: false, error: 'unsupported_action' };
-    if (typeof onAction === 'function') {
+    if (action === 'compact' && conversationId) {
+      const existing = recentCompactByConv.get(conversationId);
+      if (existing && now - existing.at < COMPACT_DEDUP_WINDOW_MS) {
+        try {
+          const prevRes = await existing.promise;
+          result = prevRes && prevRes.ok ? { ...prevRes, deduped: true } : prevRes || { ok: false, error: 'action_error' };
+        } catch {
+          result = { ok: false, error: 'action_error' };
+        }
+      } else if (typeof onAction === 'function') {
+        const runPromise = (async () => {
+          try {
+            const res = await onAction({ action, conversationId, reqId });
+            return res && typeof res === 'object' ? res : { ok: Boolean(res) };
+          } catch (err) {
+            return { ok: false, error: err?.message || 'action_error' };
+          }
+        })();
+        recentCompactByConv.set(conversationId, { at: now, promise: runPromise });
+        result = await runPromise;
+        // Clear cooldown only if the request definitively never reached LS.
+        if (
+          !result.ok &&
+          (result.error === 'language_server_not_found' ||
+            String(result.error || '').startsWith('rpc_connect_error:'))
+        ) {
+          recentCompactByConv.delete(conversationId);
+        }
+      }
+    } else if (typeof onAction === 'function') {
       try {
         const res = await onAction({ action, conversationId, reqId });
         result = res && typeof res === 'object' ? res : { ok: Boolean(res) };
@@ -1188,7 +1380,7 @@ export function startCdpInjector({
 
   return {
     getStatus: () => ({ ...status, activeConversationIds: [...status.activeConversationIds] }),
-    stop: async () => {
+    stop: async ({ unmountUi = true } = {}) => {
       stopped = true;
       if (timer) clearInterval(timer);
       for (const ft of followupTimers) {
@@ -1200,9 +1392,11 @@ export function startCdpInjector({
           clearTimeout(entry.preloadTimer);
           entry.preloadTimer = null;
         }
-        try {
-          await entry.session?.evalJs('window.__agyCtxRing && window.__agyCtxRing.unmount && window.__agyCtxRing.unmount()');
-        } catch {}
+        if (unmountUi) {
+          try {
+            await entry.session?.evalJs('window.__agyCtxRing && window.__agyCtxRing.unmount && window.__agyCtxRing.unmount()');
+          } catch {}
+        }
         try {
           entry.session?.close();
         } catch {}
@@ -1214,7 +1408,9 @@ export function startCdpInjector({
       status.activeConversationId = '';
       status.activeConversationIds = [];
       status.windowCount = 0;
-      persistStatus(true);
+      if (unmountUi) {
+        persistStatus(true);
+      }
     },
   };
 }

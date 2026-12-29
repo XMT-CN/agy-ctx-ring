@@ -10,6 +10,7 @@ import vm from 'node:vm';
 
 import {
   computeMetricsSig,
+  createSingleInstanceGuard,
   getDevToolsPortCandidates,
   isSupportedTargetUrl,
   LoopbackWebSocket,
@@ -783,7 +784,7 @@ test('v1.3.0: telemetry extracts Top 3 post-checkpoint consumers with tool label
 
 test('v1.5.0: Context & Tokens Popover Quiet Precision, model-aware cache idle gates, jump & context-only /compact', async () => {
   const script = buildInjectedScript();
-  assert.ok(script.includes("var VERSION = '1.5.0';"));
+  assert.ok(script.includes("var VERSION = '1.5.1';"));
   // Syntax check
   new vm.Script(script);
 
@@ -1444,4 +1445,468 @@ test('v1.5.0: getCacheIdlePolicy, lastLlmActivityMs via repeated m[20] last_step
   assert.notEqual(sigFresh, sigClaude6m, 'Claude idle crossing 5m updates signature');
   assert.notEqual(sigClaude6m, sigPostCompact, 'isPostCompactPending updates signature');
   assert.equal(sigGemini2m, sigGemini6m, 'Gemini idle below 30m keeps signature stable');
+});
+
+test('v1.5.1: sendCompactCommand deterministic X-Client-Message-Id & no retry on RPC timeout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ls-v151-'));
+  const seenSendHeaders = [];
+  let hangSend = false;
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      if (req.url.endsWith('/GetCascadeModelConfigData')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ clientModelConfigs: [{ modelOrAlias: { model: 'M318' } }] }));
+        return;
+      }
+      if (req.url.endsWith('/GetSlashCommands')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          commands: [{ info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM', icon: 'collapse_all' } }],
+        }));
+        return;
+      }
+      if (req.url.endsWith('/SendUserCascadeMessage')) {
+        seenSendHeaders.push(req.headers['x-client-message-id']);
+        if (hangSend) {
+          // Intentionally exceed client timeout to verify zero retry on non-idempotent mutation.
+          setTimeout(() => {
+            try {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end('{}');
+            } catch {}
+          }, 400);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    writeFileSync(
+      join(dir, 'hub_active.json'),
+      JSON.stringify({ pid: process.pid, httpPort: port, csrfToken: 'tok-v151', subclientType: 'hub' })
+    );
+    clearDiscoveryCache();
+
+    const okRes = await sendCompactCommand('conv-v151', {
+      daemonDirs: [dir],
+      reqId: 'act-42-999',
+      checkPid: () => true,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(seenSendHeaders.length, 1);
+    assert.equal(seenSendHeaders[0], 'acr-act-42-999');
+
+    // Timeout case: must return rpc_timeout and MUST NOT send a second request
+    hangSend = true;
+    const timeoutRes = await sendCompactCommand('conv-v151', {
+      daemonDirs: [dir],
+      reqId: 'act-43-1000',
+      timeoutMs: 120,
+      checkPid: () => true,
+    });
+    assert.equal(timeoutRes.ok, false);
+    assert.equal(timeoutRes.error, 'rpc_timeout');
+    assert.equal(seenSendHeaders.length, 2, 'SendUserCascadeMessage must never retry on timeout');
+    assert.equal(seenSendHeaders[1], 'acr-act-43-1000');
+  } finally {
+    clearDiscoveryCache();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.5.1: createSingleInstanceGuard detects newer instance takeover and POSIX orphan ppid=1', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-lock-v151-'));
+  const lockFile = join(dir, 'sidecar.lock.json');
+  try {
+    let supersededReason = '';
+    const guardA = createSingleInstanceGuard({
+      lockFile,
+      pid: 10001,
+      ppid: 5000,
+      platform: 'darwin',
+      pollMs: 0,
+      getCurrentPpid: () => 5000,
+      checkPid: (p) => p === 10001 || p === 10002,
+      onSuperseded: (reason) => {
+        supersededReason = reason;
+      },
+    });
+    assert.equal(guardA.isOwner(), true);
+    assert.equal(guardA.check().ok, true);
+
+    // Newer instance B starts and claims the same lock file
+    const guardB = createSingleInstanceGuard({
+      lockFile,
+      pid: 10002,
+      ppid: 5001,
+      platform: 'darwin',
+      pollMs: 0,
+      getCurrentPpid: () => 5001,
+      checkPid: (p) => p === 10001 || p === 10002,
+    });
+
+    const resA = guardA.check();
+    assert.equal(resA.ok, false);
+    assert.equal(resA.reason, 'superseded_by_newer_instance');
+    assert.equal(supersededReason, 'superseded_by_newer_instance');
+    assert.equal(guardA.isOwner(), false);
+
+    // Releasing superseded guardA must NOT delete guardB's lock file
+    guardA.release();
+    const lockAfter = JSON.parse(readFileSync(lockFile, 'utf8'));
+    assert.equal(lockAfter.pid, 10002);
+    assert.equal(lockAfter.instanceId, guardB.instanceId);
+    guardB.release();
+
+    // POSIX orphan detection (initial ppid > 1, later reparented to 1)
+    let curPpid = 7777;
+    let orphanReason = '';
+    const guardOrphan = createSingleInstanceGuard({
+      lockFile,
+      pid: 10003,
+      ppid: 7777,
+      platform: 'darwin',
+      pollMs: 0,
+      getCurrentPpid: () => curPpid,
+      checkPid: () => true,
+      onSuperseded: (reason) => {
+        orphanReason = reason;
+      },
+    });
+    assert.equal(guardOrphan.check().ok, true);
+    curPpid = 1;
+    const orphanRes = guardOrphan.check();
+    assert.equal(orphanRes.ok, false);
+    assert.equal(orphanRes.reason, 'orphan_ppid_1');
+    assert.equal(orphanReason, 'orphan_ppid_1');
+    guardOrphan.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.5.1: compact button anti-duplicate guards (running disabled, no DOM fallback on timeout, single-insert Lexical)', async () => {
+  const convId = 'eeeeeeee-ffff-4000-8000-111111111111';
+  const script = buildInjectedScript();
+
+  function makeEl(tag = 'div') {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      title: '',
+      style: {},
+      children: [],
+      parentNode: null,
+      isConnected: true,
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      removeEventListener: (ev, fn) => {
+        const list = listeners.get(ev);
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      },
+      dispatchEvent: (evObj) => {
+        const list = listeners.get(evObj?.type) || [];
+        for (const fn of list) fn(evObj);
+        return true;
+      },
+      appendChild: (child) => {
+        child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      insertBefore: (child) => {
+        child.parentNode = el;
+        el.children.unshift(child);
+        return child;
+      },
+      insertAdjacentElement: (_pos, child) => {
+        child.parentNode = el.parentNode;
+        return child;
+      },
+      remove: () => {
+        el.isConnected = false;
+      },
+      contains: (other) => other === el || el.children.includes(other),
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ left: 400, right: 500, top: 600, bottom: 628, width: 900, height: 28 }),
+      checkVisibility: () => true,
+      focus: () => {},
+      offsetWidth: 292,
+      offsetHeight: 240,
+      get nextElementSibling() {
+        return null;
+      },
+      get firstChild() {
+        return el.children[0] || null;
+      },
+      _trigger: (ev, eventObj = {}) => {
+        const list = listeners.get(ev) || [];
+        for (const fn of list) fn(eventObj);
+      },
+    };
+    return el;
+  }
+
+  let execCalls = [];
+  let pasteCalls = [];
+  let keydownCalls = [];
+  const editor = makeEl('div');
+  editor.setAttribute('data-lexical-editor', 'true');
+  editor.addEventListener('paste', (ev) => pasteCalls.push(ev));
+  editor.addEventListener('keydown', (ev) => keydownCalls.push(ev));
+
+  const composerRoot = makeEl('div');
+  composerRoot.querySelector = (sel) => (sel.includes('data-lexical-editor') ? editor : null);
+
+  const viewEl = makeEl('div');
+  viewEl.__reactFiber$test = { memoizedProps: { conversationId: convId }, return: null };
+
+  const footerEl = makeEl('div');
+  footerEl.closest = (sel) => {
+    if (sel.includes('conversation-view')) return viewEl;
+    if (sel.includes('agent-input-box') || sel.includes('chat-composer')) return composerRoot;
+    return null;
+  };
+  const triggerEl = makeEl('button');
+  triggerEl.parentNode = footerEl;
+  triggerEl.closest = (sel) => (sel === '.agy-composer-footer' ? footerEl : null);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  const byId = new Map();
+  body.appendChild = (child) => {
+    child.parentNode = body;
+    body.children.push(child);
+    if (child.id) byId.set(child.id, child);
+    return child;
+  };
+  head.appendChild = (child) => {
+    child.parentNode = head;
+    head.children.push(child);
+    if (child.id) byId.set(child.id, child);
+    return child;
+  };
+
+  const sentHostActions = [];
+  let nextHostReply = { ok: false, error: 'rpc_timeout' };
+
+  const windowObj = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    location: { pathname: `/c/${convId}` },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getSelection: () => null,
+    __agyCtxRingNotify: () => {},
+    __agyCtxRingAction: (raw) => {
+      const parsed = JSON.parse(raw);
+      sentHostActions.push(parsed);
+      queueMicrotask(() => {
+        windowObj.__agyCtxRing.onActionResult({ reqId: parsed.reqId, ...nextHostReply });
+      });
+    },
+  };
+
+  const documentObj = {
+    head,
+    body,
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => makeEl(tag),
+    execCommand: (cmd, _ui, val) => {
+      execCalls.push({ cmd, val });
+      // Simulate Lexical: returns false and leaves DOM textContent empty synchronously!
+      return false;
+    },
+    querySelector: (sel) => {
+      if (sel.includes('agent-input-box')) return composerRoot;
+      if (sel.includes('conversation-view')) return viewEl;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('permissions-selector-trigger')) return [triggerEl];
+      return [];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+  class FakeDataTransfer {
+    constructor() { this.map = new Map(); }
+    setData(k, v) { this.map.set(k, v); }
+  }
+  class FakeClipboardEvent {
+    constructor(type, init) { this.type = type; this.clipboardData = init?.clipboardData; }
+  }
+  class FakeKeyboardEvent {
+    constructor(type, init) { this.type = type; Object.assign(this, init || {}); }
+  }
+
+  const sandbox = {
+    window: windowObj,
+    document: documentObj,
+    MutationObserver: FakeMutationObserver,
+    DataTransfer: FakeDataTransfer,
+    ClipboardEvent: FakeClipboardEvent,
+    KeyboardEvent: FakeKeyboardEvent,
+    Event: class { constructor(type) { this.type = type; } },
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    Infinity,
+  };
+  vm.runInNewContext(script, sandbox);
+
+  const api = windowObj.__agyCtxRing;
+  const popEl = byId.get('agy-ctx-ring-pop');
+  const barEl = triggerEl.parentNode ? null : null;
+  // Find context button via triggerEl insertAdjacentElement capture
+  let mountedBar = null;
+  const origInsert = triggerEl.insertAdjacentElement;
+  void origInsert;
+  void barEl;
+
+  // Open context popover by re-capturing bar from document createElement? Better: expose via triggerEl click
+  // Re-run cleanly with bar capture:
+  // Actually pane.barEl was passed to triggerEl.insertAdjacentElement('beforebegin', bar) — let's query buttons directly:
+  // Re-instantiate with bar capture helper below
+  assert.ok(api && api.version === '1.5.1');
+
+  // Helper to open context popover via a fresh mounted bar
+  const createdBars = [];
+  const origCreate = documentObj.createElement;
+  documentObj.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'div') createdBars.push(el);
+    return el;
+  };
+  api.unmount();
+  vm.runInNewContext(script, sandbox);
+  const api2 = windowObj.__agyCtxRing;
+  const pop2 = byId.get('agy-ctx-ring-pop');
+  const bar2 = createdBars.find((d) => d.className === 'agy-ctx-ring-bar');
+  const ctxBtn = bar2.children[2];
+  ctxBtn._trigger('click', { stopPropagation: () => {} });
+
+  // 1. When conversation is running, compact button is disabled and clicking does NOT dispatch host action
+  api2.update({
+    conversationId: convId,
+    usedTokens: 200000,
+    remainingTokens: 312000,
+    limitTokens: 512000,
+    usedPct: 39.1,
+    isRunning: true,
+    model: 'Gemini 4 Carbon',
+    breakdown: [],
+  });
+  assert.ok(pop2.innerHTML.includes('disabled'), 'running conversation disables compact button');
+  assert.ok(pop2.innerHTML.includes('运行中，稍后可压缩'));
+  pop2._trigger('click', {
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    target: { closest: (s) => (s === '[data-acr-compact]' ? {} : null) },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sentHostActions.length, 0, 'clicking compact while running must not fire host action');
+
+  // 2. Idle conversation + host returns rpc_timeout -> MUST NOT run DOM fallback (zero execCommand / paste)
+  api2.update({
+    conversationId: convId,
+    usedTokens: 200000,
+    remainingTokens: 312000,
+    limitTokens: 512000,
+    usedPct: 39.1,
+    isRunning: false,
+    model: 'Gemini 4 Carbon',
+    breakdown: [],
+  });
+  nextHostReply = { ok: false, error: 'rpc_timeout' };
+  pop2._trigger('click', {
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    target: { closest: (s) => (s === '[data-acr-compact]' ? {} : null) },
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(sentHostActions.length, 1);
+  assert.equal(execCalls.length, 0, 'rpc_timeout must NEVER trigger DOM fallback');
+  assert.equal(pasteCalls.length, 0, 'rpc_timeout must NEVER dispatch paste');
+
+  // 3. Draft protection: language_server_not_found when user already typed text -> MUST NOT overwrite/append
+  editor.textContent = 'user draft text';
+  nextHostReply = { ok: false, error: 'language_server_not_found' };
+  pop2._trigger('click', {
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    target: { closest: (s) => (s === '[data-acr-compact]' ? {} : null) },
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(sentHostActions.length, 2);
+  assert.equal(execCalls.length, 0, 'DOM fallback must not touch non-empty composer draft');
+  assert.equal(pasteCalls.length, 0);
+
+  // 4. Empty composer + language_server_not_found -> single-channel execCommand ONLY, NEVER double-paste '/compact/compact'
+  editor.textContent = '';
+  pop2._trigger('click', {
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    target: { closest: (s) => (s === '[data-acr-compact]' ? {} : null) },
+  });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(sentHostActions.length, 3);
+  assert.equal(execCalls.length, 1, 'Lexical fallback inserts /compact exactly once');
+  assert.equal(execCalls[0].val, '/compact');
+  assert.equal(pasteCalls.length, 0, 'MUST NOT dispatch duplicate paste after execCommand');
+  assert.equal(keydownCalls.length, 1, 'sends exactly one Enter keydown');
+
+  api2.unmount();
 });
